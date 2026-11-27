@@ -77,7 +77,11 @@
       "text": "Cukup masukkan nomor resi — status dan detail paket Anda langsung tampil.",
       "buttonText": "Lacak Paket Sekarang"
     },
-    "citiesReach": ["Jakarta", "Surabaya", "Makassar"]
+    "citiesReach": [
+      "Jakarta",
+      "Surabaya",
+      "Makassar"
+    ]
   },
   "layananPage": {
     "headerBadge": "Layanan & Tarif",
@@ -121,7 +125,10 @@
       "unit": "per kg",
       "tagline": "Tarif flat yang hemat untuk paket harian — semakin berat, tetap mudah dihitung.",
       "startingFrom": 10000,
-      "options": ["1 Paket", "Grup Paket"],
+      "options": [
+        "1 Paket",
+        "Grup Paket"
+      ],
       "highlights": [
         "Tarif flat Rp 10.000/kg",
         "Cocok untuk paket rutin",
@@ -129,7 +136,10 @@
       ],
       "tables": [
         {
-          "columns": ["Berat Paket", "Ongkir"],
+          "columns": [
+            "Berat Paket",
+            "Ongkir"
+          ],
           "rows": [
             {
               "label": "1 kg",
@@ -150,7 +160,9 @@
           ]
         }
       ],
-      "notes": ["Berat lainnya = berat × Rp 10.000."]
+      "notes": [
+        "Berat lainnya = berat × Rp 10.000."
+      ]
     },
     {
       "id": "pesawat",
@@ -160,7 +172,10 @@
       "unit": "per paket",
       "tagline": "Lebih cepat lewat jalur udara — tarif bertingkat sesuai berat paket.",
       "startingFrom": 15800,
-      "options": ["1 Paket", "Grup Paket"],
+      "options": [
+        "1 Paket",
+        "Grup Paket"
+      ],
       "highlights": [
         "Jalur udara, lebih cepat",
         "Tarif bracket sesuai berat",
@@ -168,7 +183,10 @@
       ],
       "tables": [
         {
-          "columns": ["Berat Paket", "Ongkir"],
+          "columns": [
+            "Berat Paket",
+            "Ongkir"
+          ],
           "rows": [
             {
               "label": "1 – 200 gram",
@@ -231,7 +249,10 @@
       "unit": "per M³ / Ton",
       "tagline": "Paling hemat untuk paket besar — kirim dalam volume besar tanpa minimum.",
       "startingFrom": 7000,
-      "options": ["Tanpa minimum", "Barcode per paket"],
+      "options": [
+        "Tanpa minimum",
+        "Barcode per paket"
+      ],
       "highlights": [
         "Hemat untuk paket besar",
         "Tanpa minimum volume",
@@ -239,7 +260,10 @@
       ],
       "tables": [
         {
-          "columns": ["Berat Paket", "Ongkir"],
+          "columns": [
+            "Berat Paket",
+            "Ongkir"
+          ],
           "rows": [
             {
               "label": "1 M³ / Ton",
@@ -260,7 +284,9 @@
           ]
         }
       ],
-      "notes": ["Berat lainnya = berat × Rp 7.000."]
+      "notes": [
+        "Berat lainnya = berat × Rp 7.000."
+      ]
     },
     {
       "id": "pelni",
@@ -270,7 +296,10 @@
       "unit": "per kg",
       "tagline": "Laut reguler tarif berjenjang — semakin banyak kilo, semakin murah per kilonya.",
       "startingFrom": 15500,
-      "options": ["1 Paket", "Grup Paket"],
+      "options": [
+        "1 Paket",
+        "Grup Paket"
+      ],
       "highlights": [
         "Tarif berjenjang per kg",
         "Semakin berat, tarif per kg turun",
@@ -279,7 +308,10 @@
       "tables": [
         {
           "title": "Jakarta → Manokwari",
-          "columns": ["Berat", "Tarif / kg"],
+          "columns": [
+            "Berat",
+            "Tarif / kg"
+          ],
           "rows": [
             {
               "label": "1 – 10 kg",
@@ -305,7 +337,10 @@
         },
         {
           "title": "Surabaya → Manokwari",
-          "columns": ["Berat", "Tarif / kg"],
+          "columns": [
+            "Berat",
+            "Tarif / kg"
+          ],
           "rows": [
             {
               "label": "1 – 10 kg",

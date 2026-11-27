@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 import pg from "pg";
 import { DEFAULT_CMS_DATA } from "../lib/cms-defaults";
+import { ensureOpsSchema } from "./ops-store";
 
 dotenv.config();
 
@@ -55,7 +56,13 @@ async function pushDatabase() {
       `);
       console.log("  ✓ Table 'shipments' ready.");
 
-      // 3. Seed CMS data if not present
+      // 3. Operational tables (app_settings, data_sources, package_cache, audit_logs, admin_users)
+      await ensureOpsSchema(client);
+      console.log(
+        "  ✓ Tables 'app_settings', 'data_sources', 'package_cache', 'audit_logs', 'admin_users' ready.",
+      );
+
+      // 4. Seed CMS data if not present
       const res = await client.query("SELECT data FROM cms_content WHERE id = 'main'");
       if (res.rows.length === 0) {
         console.log("[INFO] Seeding initial CMS data into 'cms_content'...");

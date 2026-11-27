@@ -33,6 +33,9 @@ import {
   Clock,
   Sparkles,
   Image as ImageIcon,
+  FileDown,
+  History,
+  Settings2,
 } from "lucide-react";
 import { useCMS } from "@/lib/cms-context";
 import { useAuth } from "@/lib/auth-context";
@@ -49,6 +52,10 @@ import { toast } from "sonner";
 import { ImageUploaderControl } from "@/components/admin/image-uploader-control";
 import { FloatingSaveBar, TabSaveFooter } from "@/components/admin/save-bars";
 import { MediaCMSPanel } from "@/components/admin/media-cms-panel";
+import { PackageSearchPanel } from "@/components/admin/package-search-panel";
+import { PackageExportPanel } from "@/components/admin/package-export-panel";
+import { DataSourcesPanel } from "@/components/admin/data-sources-panel";
+import { AuditLogsPanel } from "@/components/admin/audit-logs-panel";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
 import { WhatsAppFloat } from "@/components/whatsapp-float";
@@ -69,10 +76,29 @@ export const Route = createFileRoute("/admin")({
 });
 
 type AdminTab =
-  "overview" | "home" | "services" | "lacak" | "contact" | "media" | "global" | "preview";
+  | "overview"
+  | "package-search"
+  | "package-export"
+  | "data-sources"
+  | "audit-logs"
+  | "home"
+  | "services"
+  | "lacak"
+  | "contact"
+  | "media"
+  | "global"
+  | "preview";
+
+const FULL_WIDTH_TABS = new Set<AdminTab>([
+  "preview",
+  "package-search",
+  "package-export",
+  "data-sources",
+  "audit-logs",
+]);
 
 function AdminDashboard() {
-  const { isAuthenticated, user, logout, isLoading: isAuthLoading } = useAuth();
+  const { isAuthenticated, isOwner, user, logout, isLoading: isAuthLoading } = useAuth();
   const {
     draftData,
     updateDraft,
@@ -228,6 +254,9 @@ function AdminDashboard() {
           <div className="hidden items-center gap-1.5 rounded-xl border border-border bg-secondary/50 px-3 py-1.5 text-xs font-semibold sm:flex">
             <User className="size-3.5 text-primary" />
             <span className="max-w-[140px] truncate">{user?.email || "Admin"}</span>
+            <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-extrabold text-primary">
+              {user?.role || "ADMIN"}
+            </span>
           </div>
 
           {/* Logout Button */}
@@ -295,53 +324,88 @@ function AdminDashboard() {
             </div>
             <nav className="space-y-1">
               {[
-                { id: "overview", label: "Ringkasan Dashboard", icon: SlidersHorizontal },
-                { id: "home", label: "Halaman Beranda (/)", icon: Home },
-                { id: "services", label: "Halaman Layanan (/layanan)", icon: Package },
-                { id: "lacak", label: "Halaman Lacak (/lacak)", icon: Truck },
-                { id: "contact", label: "Halaman Kontak (/kontak)", icon: MapPin },
-                { id: "media", label: "Galeri & Gambar", icon: ImageIcon },
-                { id: "global", label: "Header, Footer & Brand", icon: Globe },
-                { id: "preview", label: "Live Preview Penuh", icon: Eye },
-              ].map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id as AdminTab);
-                      // Auto switch preview page if applicable
-                      if (item.id === "home") setActivePreviewPage("/");
-                      if (item.id === "services") setActivePreviewPage("/layanan");
-                      if (item.id === "lacak") setActivePreviewPage("/lacak");
-                      if (item.id === "contact") setActivePreviewPage("/kontak");
-                    }}
-                    className={
-                      "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-bold transition-colors sm:text-sm " +
-                      (isSidebarCollapsed ? "justify-center " : "") +
-                      (active
-                        ? "bg-primary text-primary-foreground shadow-sm"
-                        : "text-muted-foreground hover:bg-muted hover:text-foreground")
-                    }
-                    aria-label={item.label}
-                    title={isSidebarCollapsed ? item.label : undefined}
-                  >
-                    <Icon className="size-4 shrink-0" />
-                    {!isSidebarCollapsed && <span className="hidden sm:inline">{item.label}</span>}
-                  </button>
-                );
-              })}
+                {
+                  id: "overview",
+                  label: "Ringkasan Dashboard",
+                  icon: SlidersHorizontal,
+                  ownerOnly: false,
+                },
+                { id: "package-search", label: "Cari Paket", icon: Search, ownerOnly: false },
+                {
+                  id: "package-export",
+                  label: "Daftar & Export Paket",
+                  icon: FileDown,
+                  ownerOnly: false,
+                },
+                {
+                  id: "data-sources",
+                  label: "Pengaturan Sumber Data",
+                  icon: Settings2,
+                  ownerOnly: true,
+                },
+                { id: "audit-logs", label: "Riwayat Perubahan", icon: History, ownerOnly: true },
+                { id: "home", label: "Halaman Beranda (/)", icon: Home, ownerOnly: false },
+                {
+                  id: "services",
+                  label: "Halaman Layanan (/layanan)",
+                  icon: Package,
+                  ownerOnly: false,
+                },
+                { id: "lacak", label: "Halaman Lacak (/lacak)", icon: Truck, ownerOnly: false },
+                {
+                  id: "contact",
+                  label: "Halaman Kontak (/kontak)",
+                  icon: MapPin,
+                  ownerOnly: false,
+                },
+                { id: "media", label: "Galeri & Gambar", icon: ImageIcon, ownerOnly: false },
+                { id: "global", label: "Header, Footer & Brand", icon: Globe, ownerOnly: false },
+                { id: "preview", label: "Live Preview Penuh", icon: Eye, ownerOnly: false },
+              ]
+                .filter((item) => !item.ownerOnly || isOwner)
+                .map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.id as AdminTab);
+                        // Auto switch preview page if applicable
+                        if (item.id === "home") setActivePreviewPage("/");
+                        if (item.id === "services") setActivePreviewPage("/layanan");
+                        if (item.id === "lacak") setActivePreviewPage("/lacak");
+                        if (item.id === "contact") setActivePreviewPage("/kontak");
+                      }}
+                      className={
+                        "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-bold transition-colors sm:text-sm " +
+                        (isSidebarCollapsed ? "justify-center " : "") +
+                        (active
+                          ? "bg-primary text-primary-foreground shadow-sm"
+                          : "text-muted-foreground hover:bg-muted hover:text-foreground")
+                      }
+                      aria-label={item.label}
+                      title={isSidebarCollapsed ? item.label : undefined}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      {!isSidebarCollapsed && (
+                        <span className="hidden sm:inline">{item.label}</span>
+                      )}
+                    </button>
+                  );
+                })}
             </nav>
           </div>
         </aside>
 
-        {/* CMS FORM PANELS (LEFT OR FULL) */}
+        {/* CMS & OPERATIONAL FORM PANELS (LEFT OR FULL) */}
         <div
           className={
             "min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 " +
-            (showLivePreview && activeTab !== "preview" ? "lg:w-1/2 lg:flex-none" : "w-full")
+            (showLivePreview && !FULL_WIDTH_TABS.has(activeTab)
+              ? "lg:w-1/2 lg:flex-none"
+              : "w-full")
           }
         >
           {activeTab === "overview" && (
@@ -357,8 +421,14 @@ function AdminDashboard() {
               shipmentsCount={draftData.shipments.length}
               servicesCount={draftData.services.length}
               dbEngine={dbStatus?.engine || "Persistent JSON / PostgreSQL Ready"}
+              isOwner={isOwner}
             />
           )}
+
+          {activeTab === "package-search" && <PackageSearchPanel />}
+          {activeTab === "package-export" && <PackageExportPanel />}
+          {activeTab === "data-sources" && isOwner && <DataSourcesPanel />}
+          {activeTab === "audit-logs" && isOwner && <AuditLogsPanel />}
 
           {activeTab === "home" && <HomeCMSPanel onSave={handleSave} />}
           {activeTab === "services" && <ServicesCMSPanel onSave={handleSave} />}
@@ -387,7 +457,7 @@ function AdminDashboard() {
         </div>
 
         {/* SPLIT LIVE PREVIEW (RIGHT SIDE) */}
-        {showLivePreview && activeTab !== "preview" && (
+        {showLivePreview && !FULL_WIDTH_TABS.has(activeTab) && (
           <div className="hidden min-h-0 min-w-0 flex-1 flex-col border-l border-border bg-muted/30 lg:flex">
             <PreviewToolbar
               activePage={activePreviewPage}
@@ -512,7 +582,7 @@ function PreviewFrame({
 
   useEffect(() => {
     const area = areaRef.current;
-    if (!area) return;
+    if (!area || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry) {
         setAreaSize({
@@ -609,20 +679,69 @@ function OverviewPanel({
   shipmentsCount,
   servicesCount,
   dbEngine,
+  isOwner,
 }: {
   onNavigate: (tab: AdminTab) => void;
   shipmentsCount: number;
   servicesCount: number;
   dbEngine: string;
+  isOwner: boolean;
 }) {
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-extrabold tracking-tight">Ringkasan Dashboard Admin</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Kelola seluruh konten halaman publik (Beranda, Layanan & Tarif, Lacak Paket, Kontak) serta
-          basis data resi pengiriman.
+          Cari status paket untuk layanan WhatsApp, filter & export laporan PDF, serta kelola
+          seluruh konten halaman publik website.
         </p>
+      </div>
+
+      {/* OPERATIONAL SHORTCUTS */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <button
+          type="button"
+          onClick={() => onNavigate("package-search")}
+          className="flex items-center justify-between rounded-2xl border border-primary/30 bg-primary/5 p-5 text-left transition-colors hover:bg-primary/10"
+        >
+          <div>
+            <p className="font-extrabold text-primary">Cari Paket (Resi)</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Cek cepat lokasi gudang, tanggal tiba & status lengkap
+            </p>
+          </div>
+          <Search className="size-5 text-primary shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate("package-export")}
+          className="flex items-center justify-between rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-gold"
+        >
+          <div>
+            <p className="font-extrabold">Daftar & Export PDF</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Filter layanan & tanggal, pilih kolom, ekspor PDF A4
+            </p>
+          </div>
+          <FileDown className="size-5 text-gold-deep shrink-0" />
+        </button>
+
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => onNavigate("data-sources")}
+            className="flex items-center justify-between rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-gold"
+          >
+            <div>
+              <p className="font-extrabold">Pengaturan Sumber Data</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Kelola link Google Sheets, tes koneksi & sinkronisasi
+              </p>
+            </div>
+            <Settings2 className="size-5 text-gold-deep shrink-0" />
+          </button>
+        )}
       </div>
 
       {/* STAT CARDS */}

@@ -226,4 +226,30 @@ describe("public package tracking", () => {
       arrivedAtDestination: false,
     });
   });
+
+  it("falls back to Google Sheet when tracking database query fails", async () => {
+    const failingQuery = vi.fn(async () => {
+      throw new Error("connect ECONNREFUSED 127.0.0.1:5433");
+    });
+
+    const resiResult = await findPublicPackageByResi("JAJ-SHEET", failingQuery, async () => true);
+    expect(resiResult).toMatchObject({
+      resi: "JAJ-SHEET",
+      status: "Dalam Perjalanan",
+      arrivedAtDestination: false,
+    });
+
+    const nameResult = await findPublicPackagesByName("ROHANI SIAGIAN", failingQuery, async () => [
+      "LXAD-5125402514",
+    ]);
+    expect(nameResult).toHaveLength(1);
+    expect(nameResult[0]).toMatchObject({
+      resi: "LXAD-5125402514",
+      status: "Dalam Perjalanan",
+    });
+
+    await expect(
+      findPublicPackageByResi("UNKNOWN", failingQuery, async () => false),
+    ).rejects.toThrow("ECONNREFUSED");
+  });
 });

@@ -4,8 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { type AppCMSData } from "../lib/cms-types";
 import { DEFAULT_CMS_DATA } from "../lib/cms-defaults";
-import { type PublicTrackingResult } from "../lib/tracking";
-import { findResisByCustomerNameInGoogleSheet, isResiInGoogleSheet } from "./google-sheets";
+import { ensureOpsSchema, registerOpsPoolResolver, setOpsPgConnected } from "./ops-store";
+import { unifiedPublicSearchByName, unifiedPublicSearchByResi } from "./package-service";
 
 dotenv.config();
 
@@ -62,12 +62,11 @@ export function getDatabasePool(): pg.Pool | null {
     try {
       pgPool = new Pool({ connectionString, connectionTimeoutMillis: 5000 });
 
-      pgPool.on("error", (err) => {
-        console.warn("PostgreSQL idle client error (falling back to storage):", err.message);
+      pgPool.on("error", () => {
         isPgConnected = false;
+        setOpsPgConnected(false);
       });
-    } catch (err) {
-      console.warn("PostgreSQL initialization skipped:", err);
+    } catch {
       pgPool = null;
     }
   }
@@ -82,12 +81,12 @@ function getTrackingDatabasePool(): pg.Pool | null {
 
   trackingPool = new Pool({
     connectionString,
-    connectionTimeoutMillis: 5000,
+    connectionTimeoutMillis: 3000,
     options: "-c default_transaction_read_only=on",
     max: 5,
   });
-  trackingPool.on("error", (err) => {
-    console.error("Tracking database connection error:", err.message);
+  trackingPool.on("error", () => {
+    // Handled gracefully on next query fallback
   });
   return trackingPool;
 }
@@ -98,13 +97,12 @@ export async function isTrackingDatabaseAvailable(): Promise<boolean> {
   try {
     await pool.query("SELECT 1");
     return true;
-  } catch (err) {
-    console.error("Tracking database health check failed:", err);
+  } catch {
     return false;
   }
 }
 
-type PublicPackageRow = {
+export type PublicPackageRow = {
   resi: string;
   customer_name: string;
   package_number: string | null;
@@ -121,7 +119,10 @@ type PublicPackageRow = {
   arrived_at_destination: boolean;
 };
 
-type PublicPackageQuery = (text: string, values: string[]) => Promise<{ rows: PublicPackageRow[] }>;
+export type PublicPackageQuery = (
+  text: string,
+  values: string[],
+) => Promise<{ rows: PublicPackageRow[] }>;
 
 export function resolveServiceRoute(
   serviceType: string | null,
@@ -136,7 +137,7 @@ export function resolveServiceRoute(
   );
 }
 
-async function queryPublicPackages(
+export async function queryPublicPackages(
   filter: "name" | "resi",
   value: string,
   queryOverride?: PublicPackageQuery,
@@ -362,102 +363,8 @@ async function queryPublicPackages(
   return result.rows;
 }
 
-async function mapPublicPackage(
-  row: PublicPackageRow,
-  includeDetails: boolean,
-): Promise<PublicTrackingResult> {
-  const arrivedAtDestination = row.arrived_at_destination || row.all_picked_up;
-  const status = row.all_picked_up
-    ? "Sudah Diambil"
-    : arrivedAtDestination
-      ? "Bisa Diambil"
-      : "Dalam Perjalanan";
-  const route =
-    row.route ??
-    (row.service_type
-      ? resolveServiceRoute(row.service_type, (await getCMSData()).services)
-      : null);
-
-  return {
-    resi: row.resi,
-    customerName: includeDetails && arrivedAtDestination ? row.customer_name : null,
-    packageNumber: row.package_number,
-    packageDate: row.package_date,
-    lastUpdated: row.last_updated,
-    serviceType: row.service_type,
-    route,
-    lastLocation: arrivedAtDestination
-      ? "Manokwari"
-      : "Gudang Jastip / Dalam Perjalanan ke Manokwari",
-    realWeight: includeDetails && arrivedAtDestination ? row.real_weight : null,
-    volumeWeight: includeDetails && arrivedAtDestination ? row.volume_weight : null,
-    billableWeight: includeDetails && arrivedAtDestination ? row.billable_weight : null,
-    totalShipping: includeDetails && arrivedAtDestination ? row.total_shipping : null,
-    arrivedAtDestination,
-    pickedUp: row.all_picked_up,
-    status,
-  };
-}
-
-export async function findPublicPackagesByName(
-  name: string,
-  queryOverride?: PublicPackageQuery,
-  sheetNameLookup: (value: string) => Promise<string[]> = findResisByCustomerNameInGoogleSheet,
-): Promise<PublicTrackingResult[]> {
-  if (!name.trim()) return [];
-  const rows = await queryPublicPackages("name", name, queryOverride);
-  const databaseResults = await Promise.all(rows.map((row) => mapPublicPackage(row, true)));
-  const knownResis = new Set(databaseResults.map((result) => result.resi.trim().toUpperCase()));
-  const sheetResis = await sheetNameLookup(name);
-  const sheetResults = sheetResis
-    .filter((resi) => !knownResis.has(resi.trim().toUpperCase()))
-    .map((resi): PublicTrackingResult => ({
-      resi,
-      customerName: null,
-      packageNumber: null,
-      packageDate: null,
-      lastUpdated: null,
-      serviceType: null,
-      route: null,
-      lastLocation: "Gudang Jastip / Dalam Perjalanan ke Manokwari",
-      realWeight: null,
-      volumeWeight: null,
-      billableWeight: null,
-      totalShipping: null,
-      arrivedAtDestination: false,
-      pickedUp: false,
-      status: "Dalam Perjalanan",
-    }));
-  return [...databaseResults, ...sheetResults];
-}
-
-export async function findPublicPackageByResi(
-  resi: string,
-  queryOverride?: PublicPackageQuery,
-  sheetLookupOverride: (value: string) => Promise<boolean> = isResiInGoogleSheet,
-): Promise<PublicTrackingResult | null> {
-  if (!resi.trim()) return null;
-  const rows = await queryPublicPackages("resi", resi, queryOverride);
-  if (rows.length === 1) return await mapPublicPackage(rows[0]!, true);
-  if (rows.length > 1 || !(await sheetLookupOverride(resi))) return null;
-  return {
-    resi: resi.trim(),
-    customerName: null,
-    packageNumber: null,
-    packageDate: null,
-    lastUpdated: null,
-    serviceType: null,
-    route: null,
-    lastLocation: "Gudang Jastip / Dalam Perjalanan ke Manokwari",
-    realWeight: null,
-    volumeWeight: null,
-    billableWeight: null,
-    totalShipping: null,
-    arrivedAtDestination: false,
-    pickedUp: false,
-    status: "Dalam Perjalanan",
-  };
-}
+export const findPublicPackagesByName = unifiedPublicSearchByName;
+export const findPublicPackageByResi = unifiedPublicSearchByResi;
 
 export async function initDatabase() {
   const pool = getDatabasePool();
@@ -498,15 +405,18 @@ export async function initDatabase() {
         );
       }
 
+      await ensureOpsSchema(client);
+
       isPgConnected = true;
+      registerOpsPoolResolver(getDatabasePool, true);
       return { type: "postgresql", connected: true };
     } finally {
       client.release();
     }
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    console.warn("PostgreSQL connection check failed, using persistent local store:", errorMsg);
     isPgConnected = false;
+    registerOpsPoolResolver(getDatabasePool, false);
     return { type: "file/in-memory", connected: true, notice: errorMsg };
   }
 }

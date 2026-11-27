@@ -101,7 +101,7 @@ function extractResis(rows: string[][]): Set<string> {
   return resis;
 }
 
-export function parseGoogleSheetsCsv(csv: string): Set<string> {
+export function parseCsvRows(csv: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -142,7 +142,11 @@ export function parseGoogleSheetsCsv(csv: string): Set<string> {
     rows[0][0] = rows[0][0].slice(1);
   }
 
-  return extractResis(rows);
+  return rows;
+}
+
+export function parseGoogleSheetsCsv(csv: string): Set<string> {
+  return extractResis(parseCsvRows(csv));
 }
 
 function parseGoogleSheetsValues(payload: unknown): Set<string> {

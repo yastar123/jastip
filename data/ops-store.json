@@ -1,0 +1,140 @@
+{
+  "settings": {
+    "syncStartDate": "2026-09-01",
+    "searchWindowMonths": 3,
+    "applySearchWindowToPublic": false,
+    "lastGlobalSyncAt": null,
+    "updatedBy": null,
+    "updatedAt": "2026-11-27T05:12:02.112Z"
+  },
+  "dataSources": [
+    {
+      "id": "gs-pelni-surabaya",
+      "name": "Jastip Pelni Surabaya (Sheet Utama)",
+      "serviceType": "Jastip Pelni",
+      "warehouseLocation": "Surabaya",
+      "sourceType": "google_sheets_csv",
+      "sourceUrl": "https://docs.google.com/spreadsheets/d/1ItA4AiUPjwZqlFHUFG2l_rcgqwgKaPau/edit?gid=196862560#gid=196862560",
+      "spreadsheetId": "1ItA4AiUPjwZqlFHUFG2l_rcgqwgKaPau",
+      "sheetGid": "196862560",
+      "columnMapping": {
+        "resi": "Nomor Resi",
+        "customerName": "Nama Konsumen",
+        "warehouseArrivedAt": "Tanggal Masuk",
+        "serviceType": "Jenis Jastip",
+        "weight": "Berat",
+        "status": "Status",
+        "notes": "Keterangan"
+      },
+      "notes": "Sumber data daftar resi kiriman Jastip Pelni dari gudang Surabaya.",
+      "hasSecretToken": false,
+      "maskedSecretToken": null,
+      "encryptedToken": null,
+      "syncStartDate": null,
+      "isActive": true,
+      "isArchived": false,
+      "lastSyncedAt": null,
+      "lastSyncSummary": null,
+      "createdAt": "2026-11-27T05:12:02.112Z",
+      "updatedAt": "2026-11-27T05:12:02.112Z"
+    },
+    {
+      "id": "gs-reguler-jakarta",
+      "name": "Jastip Jakarta / Reguler",
+      "serviceType": "Jastip Pesawat",
+      "warehouseLocation": "Jakarta",
+      "sourceType": "google_sheets_csv",
+      "sourceUrl": "https://docs.google.com/spreadsheets/d/15PoD1RdeIh-zfXKm7SG8nzctLINGPYe5/edit?gid=2035133146#gid=2035133146",
+      "spreadsheetId": "15PoD1RdeIh-zfXKm7SG8nzctLINGPYe5",
+      "sheetGid": "2035133146",
+      "columnMapping": {
+        "resi": "Nomor Resi",
+        "customerName": "Nama Konsumen",
+        "warehouseArrivedAt": "Tanggal",
+        "serviceType": "Layanan",
+        "weight": "Berat",
+        "status": "Status",
+        "notes": "Catatan"
+      },
+      "notes": "Sumber data pengiriman dari gudang Jakarta menuju Manokwari.",
+      "hasSecretToken": false,
+      "maskedSecretToken": null,
+      "encryptedToken": null,
+      "syncStartDate": null,
+      "isActive": true,
+      "isArchived": false,
+      "lastSyncedAt": null,
+      "lastSyncSummary": null,
+      "createdAt": "2026-11-27T05:12:02.112Z",
+      "updatedAt": "2026-11-27T05:12:02.112Z"
+    },
+    {
+      "id": "ds-35e87e9f",
+      "name": "Pelni Surabaya Test",
+      "serviceType": "Jastip Pelni",
+      "warehouseLocation": "Surabaya",
+      "sourceType": "apps_script",
+      "sourceUrl": "https://script.google.com/macros/s/AKfycbTestUrl/exec",
+      "spreadsheetId": "",
+      "sheetGid": "",
+      "columnMapping": {},
+      "notes": "",
+      "hasSecretToken": true,
+      "maskedSecretToken": "••••••••oken",
+      "encryptedToken": "enc:v1:A0CZE1r1wDXcMb1J:Q-1Do6I2NwLk3uhkM85U2w:QzV6_Xk0yZMSb1_vM4hzYznDlb9sG8pDNCZPwpfG",
+      "syncStartDate": null,
+      "isActive": true,
+      "isArchived": false,
+      "lastSyncedAt": null,
+      "lastSyncSummary": null,
+      "createdAt": "2026-11-27T05:12:02.117Z",
+      "updatedAt": "2026-11-27T05:12:02.117Z"
+    }
+  ],
+  "packageCache": [],
+  "auditLogs": [
+    {
+      "id": "aud-09839b63-28a6-4308-a949-6fd7b9defc5a",
+      "createdAt": "2026-11-27T05:12:02.122Z",
+      "actorEmail": "staff@jastip.com",
+      "actorRole": "ADMIN",
+      "action": "EXPORT_PDF",
+      "target": "Jastip-Pelni_2026-11-05_sd_2026-11-06.pdf",
+      "beforeValue": null,
+      "afterValue": {
+        "service": "Jastip Pelni",
+        "from": "2026-11-05",
+        "to": "2026-11-06",
+        "rowCount": 15,
+        "columns": [
+          "customerName",
+          "resi"
+        ],
+        "includesInternal": false,
+        "orientation": "portrait",
+        "filename": "Jastip-Pelni_2026-11-05_sd_2026-11-06.pdf"
+      },
+      "ipAddress": "203.0.113.20"
+    },
+    {
+      "id": "aud-b76dd6ba-b5cf-407a-b0ad-546312d44a86",
+      "createdAt": "2026-11-27T05:12:02.119Z",
+      "actorEmail": "owner@jastip.com",
+      "actorRole": "OWNER",
+      "action": "CREATE_DATA_SOURCE",
+      "target": "data_sources/ds-35e87e9f",
+      "beforeValue": null,
+      "afterValue": {
+        "name": "Pelni Surabaya Test",
+        "serviceType": "Jastip Pelni",
+        "warehouseLocation": "Surabaya",
+        "sourceType": "apps_script",
+        "sourceUrl": "https://script.google.com/macros/s/AKfycbTestUrl/exec",
+        "isActive": true,
+        "syncStartDate": null
+      },
+      "ipAddress": "203.0.113.10"
+    }
+  ],
+  "adminUsers": []
+}
