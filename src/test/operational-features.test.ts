@@ -13,9 +13,11 @@ import {
   isWithinSearchWindow,
   normalizePostgresPackageRow,
   parseCsvIntoNormalizedPackages,
+  filterPackagesForAdmin,
   resolvePackageStatus,
   searchPackagesForAdmin,
 } from "@/server/package-service";
+import { type PublicPackageQuery, type PublicPackageRow } from "@/server/db";
 import {
   resetRateLimitsForTest,
   sanitizeAuditPayload,
@@ -135,109 +137,208 @@ describe("Operational Admin Features & Security", () => {
     expect(parsed.packages[0]?.resi).toBe("NEW-01");
   });
 
-  it("applies search window months and supports expanding history once", async () => {
+  it("searches the tracking database as the source of truth and can include all history", async () => {
     const fixedNow = new Date("2026-11-26T00:00:00Z");
     expect(getSearchWindowCutoffIso(3, fixedNow)).toBe("2026-08-26");
     expect(isWithinSearchWindow("2026-09-15", 3, fixedNow)).toBe(true);
     expect(isWithinSearchWindow("2026-05-01", 3, fixedNow)).toBe(false);
 
     await saveOperationalSettings({ searchWindowMonths: 3 }, "owner@test.com");
-    const { replacePackagesForSource } = await import("@/server/ops-store");
-    await replacePackagesForSource("gs-pelni-surabaya", [
-      {
-        id: "old-1",
-        resi: "ARCH-123",
-        customerName: "Arsip Lama",
-        packageNumber: null,
-        serviceType: "Jastip Pelni",
-        route: "Surabaya → Manokwari",
-        warehouseLocation: "Surabaya",
-        warehouseArrivedAt: "2025-12-01",
-        lastUpdated: "2025-12-01",
-        status: "Sudah Diambil",
-        arrivedAtDestination: true,
-        pickedUp: true,
-        weight: "2",
-        realWeight: "2",
-        volumeWeight: null,
-        billableWeight: "2",
-        price: "40000",
-        notes: null,
-        sourceId: "gs-pelni-surabaya",
-        sourceName: "Jastip Pelni Surabaya",
-        sourceType: "google_sheets_csv",
-        syncedAt: "2026-11-26T00:00:00Z",
-      },
-    ]);
+    const row: PublicPackageRow = {
+      resi: "ARCH-123",
+      customer_name: "Arsip Database",
+      package_number: "PKT-123",
+      package_date: "2025-12-01",
+      last_updated: "2025-12-01",
+      service_type: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      last_location: "Manokwari",
+      real_weight: "2",
+      volume_weight: null,
+      billable_weight: "2",
+      total_shipping: "40000",
+      all_picked_up: true,
+      arrived_at_destination: true,
+    };
+    let queryValues: string[] = [];
+    const query: PublicPackageQuery = async (_text, values) => {
+      queryValues = values;
+      return { rows: [row] };
+    };
 
-    const restricted = await searchPackagesForAdmin("ARCH-123", { includeAllHistory: false });
+    const restricted = await searchPackagesForAdmin(
+      "ARCH-123",
+      { includeAllHistory: false },
+      query,
+    );
     expect(restricted.results).toHaveLength(0);
     expect(restricted.excludedByWindowCount).toBe(1);
 
-    const expanded = await searchPackagesForAdmin("ARCH-123", { includeAllHistory: true });
+    const expanded = await searchPackagesForAdmin("ARCH-123", { includeAllHistory: true }, query);
     expect(expanded.results).toHaveLength(1);
-    expect(expanded.results[0]?.customerName).toBe("Arsip Lama");
+    expect(expanded.results[0]?.customerName).toBe("Arsip Database");
+    expect(expanded.results[0]?.sourceType).toBe("postgres_tracking");
+    expect(queryValues).toEqual(["ARCH-123", "true"]);
   });
 
-  it("displays all ambiguous resi candidates for Admin without silently discarding matches", async () => {
-    const { replacePackagesForSource } = await import("@/server/ops-store");
-    const today = new Date().toISOString().slice(0, 10);
-
-    await replacePackagesForSource("gs-pelni-surabaya", [
-      {
-        id: "amb-1",
+  it("displays every database candidate and surfaces tracking query failures", async () => {
+    const rows: PublicPackageRow[] = ["Pelanggan Pertama", "Pelanggan Kedua"].map(
+      (customer_name) => ({
         resi: "SHARED-777",
-        customerName: "Pelanggan Pertama",
-        packageNumber: null,
-        serviceType: "Jastip Pelni",
+        customer_name,
+        package_number: null,
+        package_date: new Date().toISOString().slice(0, 10),
+        last_updated: new Date().toISOString().slice(0, 10),
+        service_type: "Jastip Pelni",
         route: "Surabaya → Manokwari",
-        warehouseLocation: "Surabaya",
-        warehouseArrivedAt: today,
-        lastUpdated: today,
-        status: "Sudah Diterima di Gudang",
-        arrivedAtDestination: false,
-        pickedUp: false,
-        weight: "3",
-        realWeight: "3",
-        volumeWeight: null,
-        billableWeight: "3",
-        price: null,
-        notes: null,
-        sourceId: "gs-pelni-surabaya",
-        sourceName: "Jastip Pelni Surabaya",
-        sourceType: "google_sheets_csv",
-        syncedAt: new Date().toISOString(),
-      },
-      {
-        id: "amb-2",
-        resi: "SHARED-777",
-        customerName: "Pelanggan Kedua",
-        packageNumber: null,
-        serviceType: "Jastip Pelni",
-        route: "Surabaya → Manokwari",
-        warehouseLocation: "Surabaya",
-        warehouseArrivedAt: today,
-        lastUpdated: today,
-        status: "Sudah Diterima di Gudang",
-        arrivedAtDestination: false,
-        pickedUp: false,
-        weight: "5",
-        realWeight: "5",
-        volumeWeight: null,
-        billableWeight: "5",
-        price: null,
-        notes: null,
-        sourceId: "gs-pelni-surabaya",
-        sourceName: "Jastip Pelni Surabaya",
-        sourceType: "google_sheets_csv",
-        syncedAt: new Date().toISOString(),
-      },
-    ]);
+        last_location: "Surabaya",
+        real_weight: "3",
+        volume_weight: null,
+        billable_weight: "3",
+        total_shipping: null,
+        all_picked_up: false,
+        arrived_at_destination: false,
+      }),
+    );
+    const query: PublicPackageQuery = async (_text, _values) => ({ rows });
 
-    const result = await searchPackagesForAdmin("SHARED-777");
+    const result = await searchPackagesForAdmin(
+      "SHARED-777",
+      { includeAllHistory: true },
+      query,
+    );
     expect(result.isAmbiguous).toBe(true);
     expect(result.results).toHaveLength(2);
     expect(result.distinctCustomers).toEqual(["Pelanggan Pertama", "Pelanggan Kedua"]);
+
+    const failingQuery: PublicPackageQuery = async () => {
+      throw new Error("database unavailable");
+    };
+    await expect(
+      searchPackagesForAdmin("SHARED-777", { includeAllHistory: true }, failingQuery),
+    ).rejects.toThrow("database unavailable");
+  });
+
+  it("filters package exports from live tracking database rows", async () => {
+    const rows: PublicPackageRow[] = [
+      {
+        record_id: "1",
+        resi: "LIVE-1",
+        customer_name: "Pelanggan Database",
+        package_number: "PKT-1",
+        package_date: "2026-11-10",
+        last_updated: "2026-11-11",
+        service_type: "Jastip Pelni",
+        route: "Surabaya → Manokwari",
+        last_location: "Manokwari",
+        real_weight: "2",
+        volume_weight: null,
+        billable_weight: "2",
+        total_shipping: "50000",
+        all_picked_up: false,
+        arrived_at_destination: true,
+      },
+      {
+        record_id: "2",
+        resi: "LIVE-1",
+        customer_name: "Pelanggan Database",
+        package_number: "PKT-1B",
+        package_date: "2026-11-10",
+        last_updated: "2026-11-11",
+        service_type: "Jastip Pelni",
+        route: "Surabaya → Manokwari",
+        last_location: "Manokwari",
+        real_weight: "1",
+        volume_weight: null,
+        billable_weight: "1",
+        total_shipping: "25000",
+        all_picked_up: false,
+        arrived_at_destination: true,
+      },
+      {
+        record_id: "4",
+        resi: "MISSING-DATE",
+        customer_name: "Pelanggan Tanpa Tanggal Tiba",
+        package_number: null,
+        package_date: null,
+        last_updated: "2026-11-10",
+        service_type: "Jastip Pelni",
+        route: "Surabaya → Manokwari",
+        last_location: "Manokwari",
+        real_weight: "1",
+        volume_weight: null,
+        billable_weight: "1",
+        total_shipping: null,
+        all_picked_up: false,
+        arrived_at_destination: true,
+      },
+      {
+        resi: "LIVE-2",
+        customer_name: "Pelanggan Lain",
+        package_number: null,
+        package_date: "2026-11-12",
+        last_updated: "2026-11-12",
+        service_type: "Jastip Pesawat",
+        route: "Jakarta → Manokwari",
+        last_location: "Jakarta",
+        real_weight: "1",
+        volume_weight: null,
+        billable_weight: "1",
+        total_shipping: "25000",
+        all_picked_up: false,
+        arrived_at_destination: false,
+      },
+      {
+        resi: "ARCHIVE-1",
+        customer_name: "Pelanggan Arsip",
+        package_number: null,
+        package_date: "2025-12-01",
+        last_updated: "2025-12-01",
+        service_type: "Jastip Pelni",
+        route: "Surabaya → Manokwari",
+        last_location: "Surabaya",
+        real_weight: "3",
+        volume_weight: null,
+        billable_weight: "3",
+        total_shipping: null,
+        all_picked_up: false,
+        arrived_at_destination: false,
+      },
+    ];
+    let queryText = "";
+    let queryValues: string[] = [];
+    const query: PublicPackageQuery = async (text, values) => {
+      queryText = text;
+      queryValues = values;
+      return { rows };
+    };
+
+    const result = await filterPackagesForAdmin(
+      {
+        service: "jastip pelni+",
+        from: "2026-11-10",
+        to: "2026-11-10",
+        warehouse: "Manokwari",
+        status: "Tiba di Manokwari",
+        search: "live-1",
+      },
+      query,
+    );
+
+    expect(queryText).toContain("WHERE TRUE");
+    expect(queryText).toContain("GROUP BY resi_key, customer_key, record_id");
+    expect(queryValues).toEqual([]);
+    expect(result.packages.map((pkg) => pkg.resi)).toEqual(["LIVE-1", "LIVE-1"]);
+    expect(result.packages[0]?.id).not.toBe(result.packages[1]?.id);
+    expect(result.packages[0]?.sourceType).toBe("postgres_tracking");
+    expect(result.packages[0]?.price).toBe("50000");
+    expect(result.availableServices).toEqual(["Jastip Pelni", "Jastip Pesawat"]);
+    expect(result.excludedByWindowCount).toBe(0);
+
+    const failingQuery: PublicPackageQuery = async () => {
+      throw new Error("database unavailable");
+    };
+    await expect(filterPackagesForAdmin({}, failingQuery)).rejects.toThrow("database unavailable");
   });
 
   it("rejects ADMIN role with 403 on OWNER-only endpoints and allows OWNER", async () => {

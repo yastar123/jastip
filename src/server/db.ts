@@ -103,6 +103,7 @@ export async function isTrackingDatabaseAvailable(): Promise<boolean> {
 }
 
 export type PublicPackageRow = {
+  record_id?: string | null;
   resi: string;
   customer_name: string;
   package_number: string | null;
@@ -138,9 +139,10 @@ export function resolveServiceRoute(
 }
 
 export async function queryPublicPackages(
-  filter: "name" | "resi",
+  filter: "name" | "resi" | "all",
   value: string,
   queryOverride?: PublicPackageQuery,
+  options: { includeInternalShipping?: boolean } = {},
 ): Promise<PublicPackageRow[]> {
   let query = queryOverride;
   if (!query) {
@@ -152,8 +154,10 @@ export async function queryPublicPackages(
   }
 
   const filterSql =
-    filter === "name"
-      ? `LOWER(BTRIM(COALESCE(
+    filter === "all"
+      ? "TRUE"
+      : filter === "name"
+        ? `LOWER(BTRIM(COALESCE(
            NULLIF(to_jsonb(packages)->>'customer_name', ''),
            NULLIF(to_jsonb(packages)->>'nama_konsumen', ''),
            NULLIF(to_jsonb(packages)->>'nama_pelanggan', ''),
@@ -175,6 +179,9 @@ export async function queryPublicPackages(
            NULLIF(BTRIM(to_jsonb(packages)->>'awb'), ''),
            NULLIF(BTRIM(to_jsonb(packages)->>'no_awb'), '')
          ))) = UPPER(BTRIM($1))`;
+  const shippingConditionSql = options.includeInternalShipping
+    ? "TRUE"
+    : "BOOL_AND(arrived_at_destination OR picked_up)";
   const result = await query(
     `WITH matched_packages AS (
        SELECT to_jsonb(packages) AS package_data
@@ -183,6 +190,7 @@ export async function queryPublicPackages(
      ),
      public_package_rows AS (
        SELECT
+         NULLIF(BTRIM(package_data->>'id'), '') AS record_id,
          UPPER(BTRIM(COALESCE(
            NULLIF(BTRIM(package_data->>'resi_number'), ''),
            NULLIF(BTRIM(package_data->>'barcode_number'), ''),
@@ -337,6 +345,7 @@ export async function queryPublicPackages(
        FROM matched_packages
      )
      SELECT
+       MIN(record_id) AS record_id,
        MIN(resi) AS resi,
        MIN(customer_name) AS customer_name,
        MIN(package_number) AS package_number,
@@ -351,14 +360,14 @@ export async function queryPublicPackages(
        BOOL_AND(picked_up) AS all_picked_up,
        BOOL_AND(arrived_at_destination OR picked_up) AS arrived_at_destination,
        CASE
-         WHEN BOOL_AND(arrived_at_destination OR picked_up) AND COUNT(total_shipping) > 0
+         WHEN (${shippingConditionSql}) AND COUNT(total_shipping) > 0
          THEN SUM(total_shipping)::text
          ELSE NULL
        END AS total_shipping
      FROM public_package_rows
-     GROUP BY resi_key, customer_key
+     GROUP BY ${filter === "all" ? "resi_key, customer_key, record_id" : "resi_key, customer_key"}
      ORDER BY MAX(last_updated) DESC NULLS LAST, resi_key`,
-    [value.trim()],
+    filter === "all" ? [] : [value.trim(), String(Boolean(options.includeInternalShipping))],
   );
   return result.rows;
 }

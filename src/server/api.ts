@@ -786,22 +786,40 @@ app.get("/api/admin/packages/search", requireAdmin, async (req: ExpRequest, res:
   const resi = typeof req.query.resi === "string" ? req.query.resi : "";
   const includeAllHistory =
     req.query.includeAllHistory === "1" || req.query.includeAllHistory === "true";
-  const result = await searchPackagesForAdmin(resi, { includeAllHistory });
-  res.json({ success: true, data: result });
+  try {
+    const result = await searchPackagesForAdmin(resi, { includeAllHistory });
+    res.json({ success: true, data: result });
+  } catch (error: unknown) {
+    console.error("Admin package search failed to read the tracking database:", error);
+    res.status(503).json({
+      success: false,
+      error:
+        "Gagal membaca database tracking. Pastikan PostgreSQL tersedia dan TRACKING_DATABASE_URL mengarah ke database JASTIPNEW.",
+    });
+  }
 });
 
 app.get("/api/admin/packages", requireAdmin, async (req: ExpRequest, res: ExpResponse) => {
-  const result = await filterPackagesForAdmin({
-    service: typeof req.query.service === "string" ? req.query.service : undefined,
-    from: typeof req.query.from === "string" ? req.query.from : undefined,
-    to: typeof req.query.to === "string" ? req.query.to : undefined,
-    warehouse: typeof req.query.warehouse === "string" ? req.query.warehouse : undefined,
-    status: typeof req.query.status === "string" ? req.query.status : undefined,
-    search: typeof req.query.search === "string" ? req.query.search : undefined,
-    includeAllHistory:
-      req.query.includeAllHistory === "1" || req.query.includeAllHistory === "true",
-  });
-  res.json({ success: true, data: result });
+  try {
+    const result = await filterPackagesForAdmin({
+      service: typeof req.query.service === "string" ? req.query.service : undefined,
+      from: typeof req.query.from === "string" ? req.query.from : undefined,
+      to: typeof req.query.to === "string" ? req.query.to : undefined,
+      warehouse: typeof req.query.warehouse === "string" ? req.query.warehouse : undefined,
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      search: typeof req.query.search === "string" ? req.query.search : undefined,
+      includeAllHistory:
+        req.query.includeAllHistory === "1" || req.query.includeAllHistory === "true",
+    });
+    res.json({ success: true, data: result });
+  } catch (error: unknown) {
+    console.error("Admin package list failed to read the tracking database:", error);
+    res.status(503).json({
+      success: false,
+      error:
+        "Gagal membaca database tracking. Pastikan PostgreSQL tersedia dan TRACKING_DATABASE_URL mengarah ke database JASTIPNEW.",
+    });
+  }
 });
 
 app.post(
@@ -1093,8 +1111,20 @@ export async function handleFetchApi(request: Request): Promise<Response | null>
       const includeAllHistory =
         url.searchParams.get("includeAllHistory") === "1" ||
         url.searchParams.get("includeAllHistory") === "true";
-      const data = await searchPackagesForAdmin(resi, { includeAllHistory });
-      return jsonResponse({ success: true, data }, 200);
+      try {
+        const data = await searchPackagesForAdmin(resi, { includeAllHistory });
+        return jsonResponse({ success: true, data }, 200);
+      } catch (error: unknown) {
+        console.error("Admin package search failed to read the tracking database:", error);
+        return jsonResponse(
+          {
+            success: false,
+            error:
+              "Gagal membaca database tracking. Pastikan PostgreSQL tersedia dan TRACKING_DATABASE_URL mengarah ke database JASTIPNEW.",
+          },
+          503,
+        );
+      }
     }
 
     if (url.pathname === "/api/admin/packages" && request.method === "GET") {
@@ -1102,18 +1132,30 @@ export async function handleFetchApi(request: Request): Promise<Response | null>
       const perm = checkActorPermission(actor, "ANY_ADMIN");
       if (!perm.allowed) return jsonResponse({ success: false, error: perm.error }, perm.status);
 
-      const data = await filterPackagesForAdmin({
-        service: url.searchParams.get("service") ?? undefined,
-        from: url.searchParams.get("from") ?? undefined,
-        to: url.searchParams.get("to") ?? undefined,
-        warehouse: url.searchParams.get("warehouse") ?? undefined,
-        status: url.searchParams.get("status") ?? undefined,
-        search: url.searchParams.get("search") ?? undefined,
-        includeAllHistory:
-          url.searchParams.get("includeAllHistory") === "1" ||
-          url.searchParams.get("includeAllHistory") === "true",
-      });
-      return jsonResponse({ success: true, data }, 200);
+      try {
+        const data = await filterPackagesForAdmin({
+          service: url.searchParams.get("service") ?? undefined,
+          from: url.searchParams.get("from") ?? undefined,
+          to: url.searchParams.get("to") ?? undefined,
+          warehouse: url.searchParams.get("warehouse") ?? undefined,
+          status: url.searchParams.get("status") ?? undefined,
+          search: url.searchParams.get("search") ?? undefined,
+          includeAllHistory:
+            url.searchParams.get("includeAllHistory") === "1" ||
+            url.searchParams.get("includeAllHistory") === "true",
+        });
+        return jsonResponse({ success: true, data }, 200);
+      } catch (error: unknown) {
+        console.error("Admin package list failed to read the tracking database:", error);
+        return jsonResponse(
+          {
+            success: false,
+            error:
+              "Gagal membaca database tracking. Pastikan PostgreSQL tersedia dan TRACKING_DATABASE_URL mengarah ke database JASTIPNEW.",
+          },
+          503,
+        );
+      }
     }
 
     if (url.pathname === "/api/admin/packages/export-log" && request.method === "POST") {

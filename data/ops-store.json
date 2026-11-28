@@ -5,7 +5,7 @@
     "applySearchWindowToPublic": false,
     "lastGlobalSyncAt": null,
     "updatedBy": null,
-    "updatedAt": "2026-11-27T05:12:02.112Z"
+    "updatedAt": "2026-11-27T06:49:30.825Z"
   },
   "dataSources": [
     {
@@ -35,8 +35,8 @@
       "isArchived": false,
       "lastSyncedAt": null,
       "lastSyncSummary": null,
-      "createdAt": "2026-11-27T05:12:02.112Z",
-      "updatedAt": "2026-11-27T05:12:02.112Z"
+      "createdAt": "2026-11-27T06:49:30.825Z",
+      "updatedAt": "2026-11-27T06:49:30.825Z"
     },
     {
       "id": "gs-reguler-jakarta",
@@ -65,11 +65,11 @@
       "isArchived": false,
       "lastSyncedAt": null,
       "lastSyncSummary": null,
-      "createdAt": "2026-11-27T05:12:02.112Z",
-      "updatedAt": "2026-11-27T05:12:02.112Z"
+      "createdAt": "2026-11-27T06:49:30.825Z",
+      "updatedAt": "2026-11-27T06:49:30.825Z"
     },
     {
-      "id": "ds-35e87e9f",
+      "id": "ds-1f394ed1",
       "name": "Pelni Surabaya Test",
       "serviceType": "Jastip Pelni",
       "warehouseLocation": "Surabaya",
@@ -81,21 +81,21 @@
       "notes": "",
       "hasSecretToken": true,
       "maskedSecretToken": "••••••••oken",
-      "encryptedToken": "enc:v1:A0CZE1r1wDXcMb1J:Q-1Do6I2NwLk3uhkM85U2w:QzV6_Xk0yZMSb1_vM4hzYznDlb9sG8pDNCZPwpfG",
+      "encryptedToken": "enc:v1:SUNJR9TRhveo3nUS:YDJr4w7gGP9HlfcMMnAmdg:xibg5_y9KR86bz3g2eueUJJNvxl-FLsXtqHQ1LKf",
       "syncStartDate": null,
       "isActive": true,
       "isArchived": false,
       "lastSyncedAt": null,
       "lastSyncSummary": null,
-      "createdAt": "2026-11-27T05:12:02.117Z",
-      "updatedAt": "2026-11-27T05:12:02.117Z"
+      "createdAt": "2026-11-27T06:49:30.828Z",
+      "updatedAt": "2026-11-27T06:49:30.828Z"
     }
   ],
   "packageCache": [],
   "auditLogs": [
     {
-      "id": "aud-09839b63-28a6-4308-a949-6fd7b9defc5a",
-      "createdAt": "2026-11-27T05:12:02.122Z",
+      "id": "aud-697fe29e-9e78-400b-86b0-0052d2c31c36",
+      "createdAt": "2026-11-27T06:49:30.835Z",
       "actorEmail": "staff@jastip.com",
       "actorRole": "ADMIN",
       "action": "EXPORT_PDF",
@@ -117,12 +117,12 @@
       "ipAddress": "203.0.113.20"
     },
     {
-      "id": "aud-b76dd6ba-b5cf-407a-b0ad-546312d44a86",
-      "createdAt": "2026-11-27T05:12:02.119Z",
+      "id": "aud-9911a74e-0f2c-48c6-8605-d3918cce39a8",
+      "createdAt": "2026-11-27T06:49:30.832Z",
       "actorEmail": "owner@jastip.com",
       "actorRole": "OWNER",
       "action": "CREATE_DATA_SOURCE",
-      "target": "data_sources/ds-35e87e9f",
+      "target": "data_sources/ds-1f394ed1",
       "beforeValue": null,
       "afterValue": {
         "name": "Pelni Surabaya Test",

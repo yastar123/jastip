@@ -319,7 +319,10 @@ export function normalizePostgresPackageRow(
   const weight = row.billable_weight || row.real_weight || row.volume_weight || null;
 
   return {
-    id: `pg:${row.resi.toUpperCase()}:${row.customer_name.toLowerCase()}`,
+    id:
+      row.record_id != null
+        ? `pg:${row.record_id}`
+        : `pg:${row.resi.toUpperCase()}:${row.customer_name.toLowerCase()}`,
     resi: row.resi,
     customerName: row.customer_name,
     packageNumber: row.package_number,
@@ -805,19 +808,18 @@ async function queryPostgresNormalizedPackages(
   value: string,
   queryOverride?: PublicPackageQuery,
 ): Promise<NormalizedPackage[]> {
-  try {
-    const rows = await queryPublicPackages(filter, value, queryOverride);
-    const cms = await getCMSData();
-    const now = new Date().toISOString();
-    return rows.map((row) => normalizePostgresPackageRow(row, cms.services, now));
-  } catch {
-    return [];
-  }
+  const rows = await queryPublicPackages(filter, value, queryOverride, {
+    includeInternalShipping: filter === "resi",
+  });
+  const cms = await getCMSData();
+  const now = new Date().toISOString();
+  return rows.map((row) => normalizePostgresPackageRow(row, cms.services, now));
 }
 
 export async function searchPackagesForAdmin(
   resiQuery: string,
   options: { includeAllHistory?: boolean } = {},
+  queryOverride?: PublicPackageQuery,
 ): Promise<AdminPackageSearchResult> {
   const trimmed = resiQuery.trim().toUpperCase();
   const settings = await getOperationalSettings();
@@ -835,63 +837,7 @@ export async function searchPackagesForAdmin(
     };
   }
 
-  const [pgPackages, cachedPackages] = await Promise.all([
-    queryPostgresNormalizedPackages("resi", trimmed),
-    listCachedPackages(),
-  ]);
-
-  const matchingCache = cachedPackages.filter((pkg) => pkg.resi.trim().toUpperCase() === trimmed);
-
-  // Merge Postgres + synced cache without silently dropping different customer/source records
-  const mergedMap = new Map<string, NormalizedPackage>();
-  for (const pkg of pgPackages) {
-    const key = `${pkg.resi.toUpperCase()}::${pkg.customerName.trim().toLowerCase()}`;
-    mergedMap.set(key, pkg);
-  }
-  for (const pkg of matchingCache) {
-    const key = `${pkg.resi.toUpperCase()}::${pkg.customerName.trim().toLowerCase()}`;
-    if (!mergedMap.has(key)) {
-      mergedMap.set(key, pkg);
-    }
-  }
-
-  // Secondary live fallback check against legacy Google Sheet if nothing found yet
-  if (mergedMap.size === 0) {
-    try {
-      const inSheet = await isResiInGoogleSheet(trimmed);
-      if (inSheet) {
-        const now = new Date().toISOString();
-        mergedMap.set(`${trimmed}::legacy`, {
-          id: `legacy:${trimmed}`,
-          resi: trimmed,
-          customerName: "-",
-          packageNumber: null,
-          serviceType: "Jastip",
-          route: "Gudang Jastip → Manokwari",
-          warehouseLocation: "Gudang Jastip",
-          warehouseArrivedAt: null,
-          lastUpdated: now.slice(0, 10),
-          status: "Dalam Perjalanan",
-          arrivedAtDestination: false,
-          pickedUp: false,
-          weight: null,
-          realWeight: null,
-          volumeWeight: null,
-          billableWeight: null,
-          price: null,
-          notes: "Terdaftar di Google Sheet tracking aktif",
-          sourceId: "legacy-sheet",
-          sourceName: "Google Sheet Tracking",
-          sourceType: "legacy_sheet",
-          syncedAt: now,
-        });
-      }
-    } catch {
-      // Ignore secondary sheet outage on admin lookup
-    }
-  }
-
-  const allMatches = Array.from(mergedMap.values());
+  const allMatches = await queryPostgresNormalizedPackages("resi", trimmed, queryOverride);
   const filteredMatches = includeAllHistory
     ? allMatches
     : allMatches.filter((pkg) =>
@@ -912,37 +858,44 @@ export async function searchPackagesForAdmin(
     windowMonths: settings.searchWindowMonths,
     includeAllHistory,
     excludedByWindowCount,
-    lastSyncedAt: settings.lastGlobalSyncAt,
+    lastSyncedAt: null,
   };
 }
 
 export async function filterPackagesForAdmin(
   query: AdminPackageFilterQuery,
+  queryOverride?: PublicPackageQuery,
 ): Promise<AdminPackageFilterResult> {
   const settings = await getOperationalSettings();
-  const cached = await listCachedPackages();
   const includeAllHistory = Boolean(query.includeAllHistory || query.from || query.to);
+  const rows = await queryPublicPackages("all", "", queryOverride, {
+    includeInternalShipping: true,
+  });
+  const cms = await getCMSData();
+  const now = new Date().toISOString();
+  const packages = rows.map((row) => normalizePostgresPackageRow(row, cms.services, now));
 
   const availableServices = Array.from(
-    new Set(cached.map((p) => p.serviceType).filter(Boolean)),
+    new Set(packages.map((pkg) => pkg.serviceType).filter(Boolean)),
   ).sort();
   const availableWarehouses = Array.from(
-    new Set(cached.map((p) => p.warehouseLocation).filter(Boolean)),
+    new Set(packages.map((pkg) => pkg.warehouseLocation).filter(Boolean)),
   ).sort();
 
   const windowFiltered = includeAllHistory
-    ? cached
-    : cached.filter((pkg) =>
+    ? packages
+    : packages.filter((pkg) =>
         isWithinSearchWindow(
           pkg.warehouseArrivedAt ?? pkg.lastUpdated,
           settings.searchWindowMonths,
         ),
       );
-  const excludedByWindowCount = Math.max(0, cached.length - windowFiltered.length);
+  const excludedByWindowCount = Math.max(0, packages.length - windowFiltered.length);
 
   const fromIso = normalizeDateIso(query.from);
   const toIso = normalizeDateIso(query.to);
-  const serviceLower = query.service?.trim().toLowerCase() ?? "";
+  const serviceLower =
+    query.service?.trim().toLowerCase().replace(/\+$/, "").trim() ?? "";
   const warehouseLower = query.warehouse?.trim().toLowerCase() ?? "";
   const statusLower = query.status?.trim().toLowerCase() ?? "";
   const searchLower = query.search?.trim().toLowerCase() ?? "";
@@ -951,7 +904,7 @@ export async function filterPackagesForAdmin(
     if (
       serviceLower &&
       serviceLower !== "all" &&
-      !pkg.serviceType.toLowerCase().includes(serviceLower)
+      !pkg.serviceType.toLowerCase().replace(/\+$/, "").trim().includes(serviceLower)
     ) {
       return false;
     }
@@ -966,7 +919,7 @@ export async function filterPackagesForAdmin(
       return false;
     }
     if (fromIso || toIso) {
-      const pkgDate = normalizeDateIso(pkg.warehouseArrivedAt ?? pkg.lastUpdated);
+      const pkgDate = normalizeDateIso(pkg.warehouseArrivedAt);
       if (!pkgDate) return false;
       if (fromIso && pkgDate < fromIso) return false;
       if (toIso && pkgDate > toIso) return false;
@@ -991,7 +944,7 @@ export async function filterPackagesForAdmin(
     windowMonths: settings.searchWindowMonths,
     includeAllHistory,
     excludedByWindowCount,
-    lastSyncedAt: settings.lastGlobalSyncAt,
+    lastSyncedAt: null,
     availableServices,
     availableWarehouses,
   };

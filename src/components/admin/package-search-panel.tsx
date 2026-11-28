@@ -75,7 +75,7 @@ function getStatusClasses(status: AdminPackageStatus): string {
 export function PackageSearchPanel() {
   const [inputValue, setInputValue] = useState("");
   const [debouncedResi, setDebouncedResi] = useState("");
-  const [includeAllHistory, setIncludeAllHistory] = useState(false);
+  const [includeAllHistory, setIncludeAllHistory] = useState(true);
 
   // Debounced search as admin types
   useEffect(() => {
@@ -123,10 +123,10 @@ export function PackageSearchPanel() {
           <h1 className="text-2xl font-extrabold tracking-tight">Cari Paket (Data Lengkap)</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Cari cepat berdasarkan nomor resi untuk menjawab pertanyaan konsumen di WhatsApp. Semua
-            detail tampil utuh dari sumber data terpadu.
+            detail diambil langsung dari database tracking.
           </p>
         </div>
-        {data?.lastSyncedAt !== undefined && (
+        {data?.lastSyncedAt && (
           <div className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs text-muted-foreground">
             <Clock className="size-3.5 text-gold-deep" />
             <span className="tabular-nums">
@@ -150,7 +150,6 @@ export function PackageSearchPanel() {
               value={inputValue}
               onChange={(e) => {
                 setInputValue(e.target.value);
-                if (includeAllHistory) setIncludeAllHistory(false);
               }}
               placeholder="Masukkan nomor resi atau kode barcode (contoh: JNT001234567)..."
               autoComplete="off"
@@ -176,8 +175,8 @@ export function PackageSearchPanel() {
             <Info className="size-3.5 text-gold-deep shrink-0" />
             <span>
               {includeAllHistory
-                ? "Menampilkan seluruh riwayat paket tanpa batas rentang bulan."
-                : `Pencarian dibatasi ${data?.windowMonths ?? 3} bulan terakhir agar respon cepat. Data lebih lama tidak ikut dicari.`}
+                ? "Pencarian mencakup seluruh riwayat dari database tracking."
+                : `Pencarian dibatasi ${data?.windowMonths ?? 3} bulan terakhir.`}
             </span>
           </div>
           <button
@@ -185,7 +184,9 @@ export function PackageSearchPanel() {
             onClick={() => setIncludeAllHistory((v) => !v)}
             className="font-bold text-primary hover:underline whitespace-nowrap shrink-0"
           >
-            {includeAllHistory ? "Kembali ke rentang default" : "Perluas pencarian sekali ini"}
+            {includeAllHistory
+              ? `Batasi ke ${data?.windowMonths ?? 3} bulan`
+              : "Perluas ke seluruh riwayat"}
           </button>
         </div>
       </form>

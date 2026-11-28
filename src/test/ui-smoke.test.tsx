@@ -13,6 +13,7 @@ import { LayananPageView } from "@/routes/layanan";
 import { LacakPageView } from "@/routes/lacak";
 import { KontakPageView } from "@/routes/kontak";
 import { Route as AdminRoute } from "@/routes/admin";
+import { getUniqueServiceOptions } from "@/components/admin/package-export-panel";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
@@ -241,6 +242,15 @@ function renderWithProviders(node: React.ReactNode) {
 }
 
 describe("UI & Menu Smoke Tests (Public Pages + All Admin Dashboard Tabs)", () => {
+  it("deduplicates service filter options regardless of case, spacing, or trailing plus", () => {
+    expect(
+      getUniqueServiceOptions(
+        ["Jastip Hemat", "Jastip Pesawat"],
+        ["jastip hemat+", "jastip kargo", "JASTIP  PESAWAT"],
+      ),
+    ).toEqual(["Jastip Hemat", "Jastip Pesawat", "jastip kargo"]);
+  });
+
   beforeEach(() => {
     localStorage.clear();
     vi.stubGlobal("fetch", mockApiFetch());

@@ -31,7 +31,20 @@ import {
 } from "@/lib/pdf-export";
 
 const COLUMN_PREFS_STORAGE_KEY = "jastip_admin_pdf_columns_v1";
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 8;
+
+export function getUniqueServiceOptions(
+  configuredServices: string[],
+  databaseServices: string[],
+): string[] {
+  const options = new Map<string, string>();
+  for (const serviceName of [...configuredServices, ...databaseServices]) {
+    const displayName = serviceName.trim().replace(/\s+/g, " ");
+    const key = displayName.toLowerCase().replace(/\+$/, "").trim();
+    if (key && !options.has(key)) options.set(key, displayName);
+  }
+  return Array.from(options.values());
+}
 
 type FilterApiResponse = {
   success: boolean;
@@ -221,9 +234,10 @@ export function PackageExportPanel() {
     }
   };
 
-  const serviceOptions = Array.from(
-    new Set([...draftData.services.map((s) => s.name), ...(data?.availableServices ?? [])]),
-  ).filter(Boolean);
+  const serviceOptions = getUniqueServiceOptions(
+    draftData.services.map((service) => service.name),
+    data?.availableServices ?? [],
+  );
 
   const warehouseOptions = Array.from(
     new Set(["Jakarta", "Surabaya", "Makassar", "Manokwari", ...(data?.availableWarehouses ?? [])]),
@@ -236,7 +250,7 @@ export function PackageExportPanel() {
           <h1 className="text-2xl font-extrabold tracking-tight">Daftar & Export Paket</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Filter daftar paket berdasarkan layanan dan tanggal tiba di gudang, lalu ekspor laporan
-            PDF rapi ukuran A4.
+            PDF rapi ukuran A4. Data dibaca langsung dari database tracking.
           </p>
         </div>
         {data?.lastSyncedAt && (
@@ -361,7 +375,7 @@ export function PackageExportPanel() {
           <p className="text-xs text-muted-foreground tabular-nums">
             {data
               ? `Menampilkan ${data.total} paket${data.excludedByWindowCount > 0 && !fromDate && !toDate ? ` (${data.excludedByWindowCount} arsip di luar rentang ${data.windowMonths} bulan)` : ""}`
-              : "Tekan Tampilkan Data untuk memuat daftar paket tersinkron."}
+              : "Tekan Tampilkan Data untuk memuat daftar dari database tracking."}
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -527,7 +541,7 @@ export function PackageExportPanel() {
       <div className="rounded-2xl border border-border bg-card overflow-hidden">
         {isFetching ? (
           <div className="p-6 space-y-2.5">
-            {Array.from({ length: 5 }).map((_, i) => (
+            {Array.from({ length: PAGE_SIZE }).map((_, i) => (
               <div key={i} className="h-10 animate-pulse rounded-lg bg-muted/60" />
             ))}
           </div>
@@ -595,7 +609,9 @@ export function PackageExportPanel() {
             {totalPages > 1 && (
               <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
                 <span className="tabular-nums">
-                  Halaman {page} dari {totalPages} ({packages.length} total paket)
+                  Menampilkan {(page - 1) * PAGE_SIZE + 1}–
+                  {Math.min(page * PAGE_SIZE, packages.length)} dari {packages.length} paket
+                  {" · "}Halaman {page} dari {totalPages}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
