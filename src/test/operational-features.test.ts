@@ -178,7 +178,7 @@ describe("Operational Admin Features & Security", () => {
     expect(expanded.results).toHaveLength(1);
     expect(expanded.results[0]?.customerName).toBe("Arsip Database");
     expect(expanded.results[0]?.sourceType).toBe("postgres_tracking");
-    expect(queryValues).toEqual(["ARCH-123", "true"]);
+    expect(queryValues).toEqual(["ARCH-123"]);
   });
 
   it("displays every database candidate and surfaces tracking query failures", async () => {
@@ -334,6 +334,10 @@ describe("Operational Admin Features & Security", () => {
     expect(result.packages[0]?.price).toBe("50000");
     expect(result.availableServices).toEqual(["Jastip Pelni", "Jastip Pesawat"]);
     expect(result.excludedByWindowCount).toBe(0);
+
+    const pagedResult = await filterPackagesForAdmin({ page: 2, pageSize: 1 }, query);
+    expect(pagedResult.total).toBe(4);
+    expect(pagedResult.packages).toHaveLength(1);
 
     const failingQuery: PublicPackageQuery = async () => {
       throw new Error("database unavailable");

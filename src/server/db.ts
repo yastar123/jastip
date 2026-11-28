@@ -163,7 +163,7 @@ export async function queryPublicPackages(
            NULLIF(to_jsonb(packages)->>'nama_pelanggan', ''),
            NULLIF(to_jsonb(packages)->>'nama', '')
          ))) = LOWER(BTRIM($1))`
-      : `UPPER(BTRIM(COALESCE(
+        : `UPPER(BTRIM(COALESCE(
            NULLIF(to_jsonb(packages)->>'resi_number', ''),
            NULLIF(to_jsonb(packages)->>'barcode_number', ''),
            NULLIF(to_jsonb(packages)->>'barcode', ''),
@@ -367,7 +367,7 @@ export async function queryPublicPackages(
      FROM public_package_rows
      GROUP BY ${filter === "all" ? "resi_key, customer_key, record_id" : "resi_key, customer_key"}
      ORDER BY MAX(last_updated) DESC NULLS LAST, resi_key`,
-    filter === "all" ? [] : [value.trim(), String(Boolean(options.includeInternalShipping))],
+    filter === "all" ? [] : [value.trim()],
   );
   return result.rows;
 }

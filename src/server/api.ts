@@ -810,6 +810,12 @@ app.get("/api/admin/packages", requireAdmin, async (req: ExpRequest, res: ExpRes
       search: typeof req.query.search === "string" ? req.query.search : undefined,
       includeAllHistory:
         req.query.includeAllHistory === "1" || req.query.includeAllHistory === "true",
+      ...(req.query.all === "1" || req.query.all === "true"
+        ? {}
+        : {
+            page: typeof req.query.page === "string" ? Number(req.query.page) : 1,
+            pageSize: typeof req.query.pageSize === "string" ? Number(req.query.pageSize) : 8,
+          }),
     });
     res.json({ success: true, data: result });
   } catch (error: unknown) {
@@ -1143,6 +1149,12 @@ export async function handleFetchApi(request: Request): Promise<Response | null>
           includeAllHistory:
             url.searchParams.get("includeAllHistory") === "1" ||
             url.searchParams.get("includeAllHistory") === "true",
+          ...(url.searchParams.get("all") === "1" || url.searchParams.get("all") === "true"
+            ? {}
+            : {
+                page: Number(url.searchParams.get("page") ?? 1),
+                pageSize: Number(url.searchParams.get("pageSize") ?? 8),
+              }),
         });
         return jsonResponse({ success: true, data }, 200);
       } catch (error: unknown) {

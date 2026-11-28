@@ -116,7 +116,7 @@ export function PackageExportPanel() {
   }, [selectedColumns]);
 
   const { data, isFetching, error, refetch } = useQuery({
-    queryKey: ["admin-packages-filter", appliedFilters],
+    queryKey: ["admin-packages-filter", appliedFilters, page],
     queryFn: async () => {
       const token = getAuthToken();
       const params = new URLSearchParams();
@@ -126,6 +126,8 @@ export function PackageExportPanel() {
       if (appliedFilters.warehouse !== "all") params.set("warehouse", appliedFilters.warehouse);
       if (appliedFilters.status !== "all") params.set("status", appliedFilters.status);
       if (appliedFilters.search) params.set("search", appliedFilters.search);
+      params.set("page", String(page));
+      params.set("pageSize", String(PAGE_SIZE));
 
       const res = await fetch(`/api/admin/packages?${params.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -136,14 +138,11 @@ export function PackageExportPanel() {
       }
       return json.data;
     },
+    staleTime: 60_000,
   });
 
   const packages = data?.packages ?? [];
-  const totalPages = Math.max(1, Math.ceil(packages.length / PAGE_SIZE));
-  const pagedPackages = useMemo(() => {
-    const start = (page - 1) * PAGE_SIZE;
-    return packages.slice(start, start + PAGE_SIZE);
-  }, [packages, page]);
+  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
 
   const activeColumns = useMemo(() => {
     const base = sanitizeExportColumns(selectedColumns, false);
@@ -175,7 +174,7 @@ export function PackageExportPanel() {
   };
 
   const handleExportPdf = async () => {
-    if (packages.length === 0) {
+    if (!data || data.total === 0) {
       toast.error("Tidak ada data paket untuk diekspor.");
       return;
     }
@@ -194,8 +193,27 @@ export function PackageExportPanel() {
 
     setIsExporting(true);
     try {
+      const token = getAuthToken();
+      const params = new URLSearchParams();
+      if (appliedFilters.service !== "all") params.set("service", appliedFilters.service);
+      if (appliedFilters.from) params.set("from", appliedFilters.from);
+      if (appliedFilters.to) params.set("to", appliedFilters.to);
+      if (appliedFilters.warehouse !== "all") params.set("warehouse", appliedFilters.warehouse);
+      if (appliedFilters.status !== "all") params.set("status", appliedFilters.status);
+      if (appliedFilters.search) params.set("search", appliedFilters.search);
+      params.set("all", "1");
+
+      const response = await fetch(`/api/admin/packages?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const json = (await response.json()) as FilterApiResponse;
+      if (!response.ok || !json.success || !json.data) {
+        throw new Error(json.error || "Gagal memuat seluruh paket untuk diekspor.");
+      }
+      const exportPackages = json.data.packages;
+
       const result = await generatePackagesPdf({
-        packages,
+        packages: exportPackages,
         columns: activeColumns,
         allowInternal: includeInternalColumn,
         orientationMode,
@@ -205,7 +223,6 @@ export function PackageExportPanel() {
         logoUrl: getSiteLogoUrl(draftData.site.logoUrl),
       });
 
-      const token = getAuthToken();
       await fetch("/api/admin/packages/export-log", {
         method: "POST",
         headers: {
@@ -216,7 +233,7 @@ export function PackageExportPanel() {
           service: appliedFilters.service,
           from: appliedFilters.from,
           to: appliedFilters.to,
-          rowCount: packages.length,
+          rowCount: exportPackages.length,
           columns: activeColumns,
           includesInternal: includeInternalColumn,
           orientation: result.orientation,
@@ -225,7 +242,7 @@ export function PackageExportPanel() {
       }).catch(() => {});
 
       toast.success(
-        `PDF ${result.filename} (${packages.length} paket, ${result.orientation.toUpperCase()}) berhasil diunduh.`,
+        `PDF ${result.filename} (${exportPackages.length} paket, ${result.orientation.toUpperCase()}) berhasil diunduh.`,
       );
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Gagal membuat file PDF.");
@@ -539,13 +556,28 @@ export function PackageExportPanel() {
 
       {/* DATA TABLE */}
       <div className="rounded-2xl border border-border bg-card overflow-hidden">
-        {isFetching ? (
+        {error && data && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 border-b border-border bg-destructive/5 px-4 py-3 text-xs text-destructive"
+          >
+            <span>Gagal memperbarui data. Data yang tampil adalah hasil pemuatan sebelumnya.</span>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="shrink-0 font-bold underline"
+            >
+              Coba lagi
+            </button>
+          </div>
+        )}
+        {isFetching && !data ? (
           <div className="p-6 space-y-2.5">
             {Array.from({ length: PAGE_SIZE }).map((_, i) => (
               <div key={i} className="h-10 animate-pulse rounded-lg bg-muted/60" />
             ))}
           </div>
-        ) : error ? (
+        ) : error && !data ? (
           <div className="p-6 text-sm text-destructive">
             {error instanceof Error ? error.message : "Gagal memuat data."}{" "}
             <button type="button" onClick={() => refetch()} className="font-bold underline">
@@ -578,7 +610,7 @@ export function PackageExportPanel() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {pagedPackages.map((pkg, index) => (
+                  {packages.map((pkg, index) => (
                     <tr key={pkg.id} className="hover:bg-muted/30 transition-colors">
                       <td className="px-4 py-2.5 text-center tabular-nums text-muted-foreground">
                         {(page - 1) * PAGE_SIZE + index + 1}
@@ -610,7 +642,7 @@ export function PackageExportPanel() {
               <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
                 <span className="tabular-nums">
                   Menampilkan {(page - 1) * PAGE_SIZE + 1}–
-                  {Math.min(page * PAGE_SIZE, packages.length)} dari {packages.length} paket
+                  {Math.min(page * PAGE_SIZE, data?.total ?? 0)} dari {data?.total ?? 0} paket
                   {" · "}Halaman {page} dari {totalPages}
                 </span>
                 <div className="flex items-center gap-1.5">

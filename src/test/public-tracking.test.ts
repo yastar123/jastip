@@ -154,7 +154,7 @@ describe("public package tracking", () => {
     );
     expect(query.mock.calls[0]?.[0]).toContain("package_data->>'no_resi'");
     expect(query.mock.calls[0]?.[0]).toContain(
-      "WHEN BOOL_AND(arrived_at_destination OR picked_up) AND COUNT(total_shipping) > 0",
+      "WHEN (BOOL_AND(arrived_at_destination OR picked_up)) AND COUNT(total_shipping) > 0",
     );
     expect(result).toMatchObject({
       customerName: "Anya Putri",

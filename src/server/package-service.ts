@@ -57,6 +57,8 @@ export interface AdminPackageFilterQuery {
   status?: string;
   search?: string;
   includeAllHistory?: boolean;
+  page?: number;
+  pageSize?: number;
 }
 
 export interface AdminPackageFilterResult {
@@ -894,8 +896,7 @@ export async function filterPackagesForAdmin(
 
   const fromIso = normalizeDateIso(query.from);
   const toIso = normalizeDateIso(query.to);
-  const serviceLower =
-    query.service?.trim().toLowerCase().replace(/\+$/, "").trim() ?? "";
+  const serviceLower = query.service?.trim().toLowerCase().replace(/\+$/, "").trim() ?? "";
   const warehouseLower = query.warehouse?.trim().toLowerCase() ?? "";
   const statusLower = query.status?.trim().toLowerCase() ?? "";
   const searchLower = query.search?.trim().toLowerCase() ?? "";
@@ -937,9 +938,17 @@ export async function filterPackagesForAdmin(
     const dateB = b.warehouseArrivedAt ?? b.lastUpdated ?? "";
     return dateB.localeCompare(dateA);
   });
+  const hasPagination = query.page !== undefined || query.pageSize !== undefined;
+  const requestedPage = query.page ?? 1;
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const requestedPageSize = query.pageSize ?? 8;
+  const pageSize =
+    Number.isSafeInteger(requestedPageSize) && requestedPageSize > 0
+      ? Math.min(requestedPageSize, 100)
+      : 8;
 
   return {
-    packages: filtered,
+    packages: hasPagination ? filtered.slice((page - 1) * pageSize, page * pageSize) : filtered,
     total: filtered.length,
     windowMonths: settings.searchWindowMonths,
     includeAllHistory,
