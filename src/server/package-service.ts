@@ -21,6 +21,8 @@ import {
 import {
   getDataSourceInternalById,
   getOperationalSettings,
+  findCachedPackagesByName,
+  findCachedPackagesByResi,
   listCachedPackages,
   listStoredDataSources,
   replacePackagesForSource,
@@ -29,6 +31,26 @@ import {
   updateDataSourceSyncResult,
 } from "./ops-store";
 import { decryptSecret, validateGoogleDataSourceUrl } from "./security";
+
+const SOURCE_FETCH_TIMEOUT_MS = 60_000;
+const SYNC_RUNTIME_KEY = "__jastipDataSourceSyncRuntime";
+
+type SyncRuntimeState = {
+  timer: ReturnType<typeof setInterval> | null;
+  inProgressSourceIds: Set<string>;
+  scheduledRunInProgress: boolean;
+};
+
+const syncRuntimeHost = globalThis as typeof globalThis & {
+  [SYNC_RUNTIME_KEY]?: SyncRuntimeState;
+};
+const syncRuntime =
+  syncRuntimeHost[SYNC_RUNTIME_KEY] ??
+  (syncRuntimeHost[SYNC_RUNTIME_KEY] = {
+    timer: null,
+    inProgressSourceIds: new Set<string>(),
+    scheduledRunInProgress: false,
+  });
 
 export interface DataSourceTestResult {
   ok: boolean;
@@ -104,6 +126,8 @@ const INDONESIAN_MONTHS: Record<string, number> = {
   dec: 12,
 };
 
+const PLACEHOLDER_RESIS = new Set(["PRIBADI", "GOJEK", "RESI TIDAK JELAS", "TIDAK JELAS", "-"]);
+
 export function normalizeHeaderName(value: string): string {
   return value
     .normalize("NFD")
@@ -170,9 +194,35 @@ export function isOnOrAfterSyncStartDate(
 
 export function getSearchWindowCutoffIso(windowMonths: number, now = new Date()): string | null {
   if (!Number.isFinite(windowMonths) || windowMonths <= 0) return null;
-  const cutoff = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const day = now.getUTCDate();
+  const cutoff = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   cutoff.setUTCMonth(cutoff.getUTCMonth() - Math.floor(windowMonths));
+  const lastDayOfCutoffMonth = new Date(
+    Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+  cutoff.setUTCDate(Math.min(day, lastDayOfCutoffMonth));
   return cutoff.toISOString().slice(0, 10);
+}
+
+function latestDateIso(...dates: Array<string | null | undefined>): string | null {
+  return (
+    dates
+      .map((date) => normalizeDateIso(date))
+      .filter((date): date is string => date !== null)
+      .sort()
+      .at(-1) ?? null
+  );
+}
+
+export function getEffectiveSyncStartDate(
+  sourceSyncStartDate: string | null | undefined,
+  globalSyncStartDate: string | null | undefined,
+  searchWindowMonths: number,
+  now = new Date(),
+): string | null {
+  const configuredStartDate =
+    normalizeDateIso(sourceSyncStartDate) ?? normalizeDateIso(globalSyncStartDate);
+  return latestDateIso(configuredStartDate, getSearchWindowCutoffIso(searchWindowMonths, now));
 }
 
 export function isWithinSearchWindow(
@@ -185,6 +235,12 @@ export function isWithinSearchWindow(
   const normalized = normalizeDateIso(pkgDate);
   if (!normalized) return true;
   return normalized >= cutoff;
+}
+
+function isWithinWindowUnlessPickedUp(pkg: NormalizedPackage, windowMonths: number): boolean {
+  return (
+    !pkg.pickedUp || isWithinSearchWindow(pkg.warehouseArrivedAt ?? pkg.lastUpdated, windowMonths)
+  );
 }
 
 export function resolvePackageStatus(input: {
@@ -419,7 +475,7 @@ export function detectColumnIndexes(
     warehouseArrivedAt: findMappedColumnIndex(
       normalized,
       mapping.warehouseArrivedAt,
-      ["tanggaltiba", "tanggalterima", "tanggalmasuk", "receivedat", "packagedate"],
+      ["tanggaltiba", "tanggalterima", "tanggalmasuk", "tglmasuk", "receivedat", "packagedate"],
       ["tanggal", "tgl", "date"],
     ),
     status: findMappedColumnIndex(
@@ -431,7 +487,7 @@ export function detectColumnIndexes(
     weight: findMappedColumnIndex(
       normalized,
       mapping.weight,
-      ["beratreal", "beratdigunakan", "berataktual", "weight"],
+      ["beratbarang", "beratgram", "beratreal", "beratdigunakan", "berataktual", "weight"],
       ["berat", "kg"],
     ),
     price: findMappedColumnIndex(
@@ -513,7 +569,9 @@ export function parseCsvIntoNormalizedPackages(
     const maybeHeader = detectColumnIndexes(row, source.columnMapping);
     if (
       maybeHeader.resi >= 0 &&
-      normalizeHeaderName(row[maybeHeader.resi] ?? "").includes("resi")
+      ["noresi", "nomorresi", "resi", "trackingnumber", "barcode", "kodebarcode"].includes(
+        normalizeHeaderName(row[maybeHeader.resi] ?? ""),
+      )
     ) {
       indexes = maybeHeader;
       rowsSkipped += 1;
@@ -525,36 +583,48 @@ export function parseCsvIntoNormalizedPackages(
       rowsSkipped += 1;
       continue;
     }
+    if (PLACEHOLDER_RESIS.has(resi.replace(/\s+/g, " "))) {
+      rowsSkipped += 1;
+      continue;
+    }
 
     const rawDate =
       indexes.warehouseArrivedAt >= 0 ? (row[indexes.warehouseArrivedAt] ?? "").trim() : "";
-    const effectiveStart = source.syncStartDate || effectiveSyncStartDate;
+    const effectiveStart = latestDateIso(source.syncStartDate, effectiveSyncStartDate);
     if (!isOnOrAfterSyncStartDate(rawDate, effectiveStart)) {
       rowsSkippedBeforeStartDate += 1;
       rowsSkipped += 1;
       continue;
     }
 
-    const customerName = indexes.customerName >= 0 ? (row[indexes.customerName] ?? "").trim() : "";
-    const serviceType =
-      (indexes.serviceType >= 0 ? (row[indexes.serviceType] ?? "").trim() : "") ||
-      source.serviceType ||
-      "Paket";
+    const customerName =
+      indexes.customerName >= 0
+        ? (row[indexes.customerName] ?? "").trim().replace(/\s+/g, " ")
+        : "";
+    const serviceType = source.serviceType || "Paket";
     const warehouseLocation =
       (indexes.warehouseLocation >= 0 ? (row[indexes.warehouseLocation] ?? "").trim() : "") ||
       source.warehouseLocation ||
       "Gudang Jastip";
     const rawStatus = indexes.status >= 0 ? (row[indexes.status] ?? "").trim() : "";
     const weightRaw = indexes.weight >= 0 ? (row[indexes.weight] ?? "").trim() : "";
+    // Source sheets mix kilograms and grams; retain the raw value until the client decides normalization.
     const priceRaw = indexes.price >= 0 ? (row[indexes.price] ?? "").trim() : "";
     const notesRaw = indexes.notes >= 0 ? (row[indexes.notes] ?? "").trim() : "";
     const normalizedDate = normalizeDateIso(rawDate) ?? (rawDate || null);
 
-    const statusResolved = resolvePackageStatus({
-      rawStatus: rawStatus || "Sudah Diterima di Gudang",
-      warehouseLocation,
-      hasWarehouseDate: Boolean(normalizedDate),
-    });
+    const statusResolved =
+      source.sourceType === "google_sheets_csv"
+        ? {
+            status: "Dalam Perjalanan" as const,
+            arrivedAtDestination: false,
+            pickedUp: false,
+          }
+        : resolvePackageStatus({
+            rawStatus: rawStatus || "Sudah Diterima di Gudang",
+            warehouseLocation,
+            hasWarehouseDate: Boolean(normalizedDate),
+          });
 
     packages.push({
       id: `${source.id}:${resi}:${i}`,
@@ -642,7 +712,7 @@ async function fetchSourceCsvText(source: StoredDataSource): Promise<string> {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ action: "export", token }),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(SOURCE_FETCH_TIMEOUT_MS),
     });
     if (!response.ok) {
       throw new Error(`Endpoint Apps Script merespons HTTP ${response.status}.`);
@@ -655,7 +725,7 @@ async function fetchSourceCsvText(source: StoredDataSource): Promise<string> {
   }
 
   const targetUrl = buildCsvExportUrl(source);
-  const response = await fetch(targetUrl, { signal: AbortSignal.timeout(15_000) });
+  const response = await fetch(targetUrl, { signal: AbortSignal.timeout(SOURCE_FETCH_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(
       `Gagal mengakses sumber data (HTTP ${response.status}). Pastikan akses link Google Sheet disetel ke "Siapa saja yang memiliki link dapat melihat".`,
@@ -748,12 +818,15 @@ export async function testDataSourceConnection(sourceId: string): Promise<DataSo
   }
 }
 
-export async function syncDataSourceById(sourceId: string): Promise<{
+async function performDataSourceSyncById(
+  sourceId: string,
+  nowDate = new Date(),
+): Promise<{
   ok: boolean;
   summary: DataSourceSyncSummary;
 }> {
   const source = await getDataSourceInternalById(sourceId);
-  const now = new Date().toISOString();
+  const now = nowDate.toISOString();
   if (!source) {
     return {
       ok: false,
@@ -770,21 +843,25 @@ export async function syncDataSourceById(sourceId: string): Promise<{
   }
 
   const settings = await getOperationalSettings();
+  const effectiveStartDate = getEffectiveSyncStartDate(
+    source.syncStartDate,
+    settings.syncStartDate,
+    settings.searchWindowMonths,
+    nowDate,
+  );
   try {
     const csv = await fetchSourceCsvText(source);
-    const parsed = parseCsvIntoNormalizedPackages(csv, source, settings.syncStartDate, now);
+    const parsed = parseCsvIntoNormalizedPackages(csv, source, effectiveStartDate, now);
 
     if (parsed.summary.rowsError === 0) {
       await replacePackagesForSource(source.id, parsed.packages);
-      await updateDataSourceSyncResult(source.id, parsed.summary, now);
-      await saveOperationalSettings({ lastGlobalSyncAt: now }, "system-sync");
-      return {
-        ok: true,
-        summary: {
-          ...parsed.summary,
-          message: `Sinkronisasi selesai: ${parsed.summary.rowsValid} paket disimpan, ${parsed.summary.rowsSkippedBeforeStartDate} dilewati (sebelum tanggal mulai sinkronisasi).`,
-        },
+      const summary: DataSourceSyncSummary = {
+        ...parsed.summary,
+        message: `Sinkronisasi selesai: ${parsed.summary.rowsValid} paket disimpan, ${parsed.summary.rowsSkippedBeforeStartDate} dilewati sebelum batas tanggal efektif ${effectiveStartDate ?? "tidak ditentukan"}.`,
       };
+      await updateDataSourceSyncResult(source.id, summary, now);
+      await saveOperationalSettings({ lastGlobalSyncAt: now }, "system-sync");
+      return { ok: true, summary };
     }
 
     await updateDataSourceSyncResult(source.id, parsed.summary, now);
@@ -803,6 +880,111 @@ export async function syncDataSourceById(sourceId: string): Promise<{
     await updateDataSourceSyncResult(source.id, summary, now);
     return { ok: false, summary };
   }
+}
+
+function makeSyncInProgressResult(now: Date) {
+  return {
+    ok: false,
+    summary: {
+      rowsRead: 0,
+      rowsValid: 0,
+      rowsSkipped: 0,
+      rowsSkippedBeforeStartDate: 0,
+      rowsError: 0,
+      syncedAt: now.toISOString(),
+      message: "Sinkronisasi sumber ini sedang berjalan.",
+    },
+  };
+}
+
+export async function syncDataSourceById(
+  sourceId: string,
+  nowDate = new Date(),
+): Promise<{
+  ok: boolean;
+  summary: DataSourceSyncSummary;
+}> {
+  if (syncRuntime.inProgressSourceIds.has(sourceId)) {
+    return makeSyncInProgressResult(nowDate);
+  }
+
+  syncRuntime.inProgressSourceIds.add(sourceId);
+  try {
+    return await performDataSourceSyncById(sourceId, nowDate);
+  } finally {
+    syncRuntime.inProgressSourceIds.delete(sourceId);
+  }
+}
+
+export function getSyncIntervalMinutes(
+  rawValue = process.env.SYNC_INTERVAL_MINUTES,
+): number | null {
+  if (rawValue === undefined) return 30;
+  if (!/^\d+$/.test(rawValue.trim())) return null;
+  const minutes = Number(rawValue);
+  if (!Number.isSafeInteger(minutes) || minutes * 60_000 > 2_147_483_647) return null;
+  return minutes;
+}
+
+export async function syncActiveDataSources(
+  syncSource: typeof syncDataSourceById = syncDataSourceById,
+  recordSyncResult: typeof updateDataSourceSyncResult = updateDataSourceSyncResult,
+): Promise<void> {
+  if (syncRuntime.scheduledRunInProgress) return;
+  syncRuntime.scheduledRunInProgress = true;
+
+  try {
+    const sources = (await listStoredDataSources(false)).filter(
+      (source) => source.isActive && !source.isArchived,
+    );
+    for (const source of sources) {
+      if (syncRuntime.inProgressSourceIds.has(source.id)) continue;
+      try {
+        const result = await syncSource(source.id);
+        if (!result.ok) {
+          console.warn(`Scheduled sync failed for source ${source.id}:`, result.summary.message);
+        }
+      } catch (err: unknown) {
+        const now = new Date().toISOString();
+        const summary: DataSourceSyncSummary = {
+          rowsRead: 0,
+          rowsValid: 0,
+          rowsSkipped: 0,
+          rowsSkippedBeforeStartDate: 0,
+          rowsError: 1,
+          syncedAt: now,
+          message: err instanceof Error ? err.message : String(err),
+        };
+        try {
+          await recordSyncResult(source.id, summary, now);
+        } catch (recordError: unknown) {
+          console.error(`Failed recording scheduled sync for source ${source.id}:`, recordError);
+        }
+        console.error(`Scheduled sync failed for source ${source.id}:`, err);
+      }
+    }
+  } finally {
+    syncRuntime.scheduledRunInProgress = false;
+  }
+}
+
+export function startDataSourceSyncScheduler(): boolean {
+  if (syncRuntime.timer) return false;
+  const intervalMinutes = getSyncIntervalMinutes();
+  if (intervalMinutes === null) {
+    console.error("Invalid SYNC_INTERVAL_MINUTES; scheduled data-source sync is disabled.");
+    return false;
+  }
+  if (intervalMinutes === 0) return false;
+
+  const timer = setInterval(() => {
+    void syncActiveDataSources().catch((err: unknown) => {
+      console.error("Scheduled data-source sync failed:", err);
+    });
+  }, intervalMinutes * 60_000);
+  timer.unref?.();
+  syncRuntime.timer = timer;
+  return true;
 }
 
 async function queryPostgresNormalizedPackages(
@@ -842,12 +1024,7 @@ export async function searchPackagesForAdmin(
   const allMatches = await queryPostgresNormalizedPackages("resi", trimmed, queryOverride);
   const filteredMatches = includeAllHistory
     ? allMatches
-    : allMatches.filter((pkg) =>
-        isWithinSearchWindow(
-          pkg.warehouseArrivedAt ?? pkg.lastUpdated,
-          settings.searchWindowMonths,
-        ),
-      );
+    : allMatches.filter((pkg) => isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths));
   const excludedByWindowCount = Math.max(0, allMatches.length - filteredMatches.length);
   const distinctCustomers = Array.from(
     new Set(filteredMatches.map((p) => p.customerName).filter(Boolean)),
@@ -886,12 +1063,7 @@ export async function filterPackagesForAdmin(
 
   const windowFiltered = includeAllHistory
     ? packages
-    : packages.filter((pkg) =>
-        isWithinSearchWindow(
-          pkg.warehouseArrivedAt ?? pkg.lastUpdated,
-          settings.searchWindowMonths,
-        ),
-      );
+    : packages.filter((pkg) => isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths));
   const excludedByWindowCount = Math.max(0, packages.length - windowFiltered.length);
 
   const fromIso = normalizeDateIso(query.from);
@@ -983,19 +1155,16 @@ export async function unifiedPublicSearchByName(
     .filter(
       (pkg) =>
         !settings.applySearchWindowToPublic ||
-        isWithinSearchWindow(
-          pkg.warehouseArrivedAt ?? pkg.lastUpdated,
-          settings.searchWindowMonths,
-        ),
+        isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths),
     );
 
   const databaseResults = dbPackages.map(toPublicTrackingResult);
-  const knownResis = new Set(databaseResults.map((result) => result.resi.trim().toUpperCase()));
+  const knownResis = new Set(databaseRows.map((row) => row.resi.trim().toUpperCase()));
 
   // Include synced active cache packages matching exact customer name (only when no queryOverride test mock is supplied)
   const cacheResults: PublicTrackingResult[] = [];
   if (!queryOverride) {
-    const cached = await listCachedPackages();
+    const cached = await findCachedPackagesByName(normalizedTargetName);
     for (const pkg of cached) {
       if (
         pkg.customerName.trim().replace(/\s+/g, " ").toLowerCase() === normalizedTargetName &&
@@ -1003,10 +1172,7 @@ export async function unifiedPublicSearchByName(
       ) {
         if (
           settings.applySearchWindowToPublic &&
-          !isWithinSearchWindow(
-            pkg.warehouseArrivedAt ?? pkg.lastUpdated,
-            settings.searchWindowMonths,
-          )
+          !isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths)
         ) {
           continue;
         }
@@ -1066,7 +1232,7 @@ export async function unifiedPublicSearchByResi(
     const pkg = normalizePostgresPackageRow(rows[0]!, cms.services);
     if (
       settings.applySearchWindowToPublic &&
-      !isWithinSearchWindow(pkg.warehouseArrivedAt ?? pkg.lastUpdated, settings.searchWindowMonths)
+      !isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths)
     ) {
       return null;
     }
@@ -1078,9 +1244,7 @@ export async function unifiedPublicSearchByResi(
 
   // Check synced active cache (only when not running mocked queryOverride unit tests)
   if (!queryOverride) {
-    const cached = (await listCachedPackages()).filter(
-      (pkg) => pkg.resi.trim().toUpperCase() === normalizedResi,
-    );
+    const cached = await findCachedPackagesByResi(normalizedResi);
     const distinctCustomers = new Set(
       cached.map((p) => p.customerName.trim().toLowerCase()).filter(Boolean),
     );
@@ -1088,7 +1252,7 @@ export async function unifiedPublicSearchByResi(
       const pkg = cached[0]!;
       if (
         !settings.applySearchWindowToPublic ||
-        isWithinSearchWindow(pkg.warehouseArrivedAt ?? pkg.lastUpdated, settings.searchWindowMonths)
+        isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths)
       ) {
         return toPublicTrackingResult(pkg);
       }

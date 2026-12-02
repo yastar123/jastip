@@ -6,9 +6,21 @@ import {
   handleExportAuditLog,
   handleFetchApi,
 } from "@/server/api";
-import { listAuditLogs, resetOpsStoreForTest, saveOperationalSettings } from "@/server/ops-store";
+import {
+  findCachedPackagesByName,
+  findCachedPackagesByResi,
+  getOperationalSettings,
+  listAuditLogs,
+  registerOpsPoolResolver,
+  replacePackagesForSource,
+  resetOpsStoreForTest,
+  saveOperationalSettings,
+} from "@/server/ops-store";
 import {
   getSearchWindowCutoffIso,
+  getEffectiveSyncStartDate,
+  getSyncIntervalMinutes,
+  detectColumnIndexes,
   isOnOrAfterSyncStartDate,
   isWithinSearchWindow,
   normalizePostgresPackageRow,
@@ -16,6 +28,10 @@ import {
   filterPackagesForAdmin,
   resolvePackageStatus,
   searchPackagesForAdmin,
+  syncActiveDataSources,
+  syncDataSourceById,
+  unifiedPublicSearchByName,
+  unifiedPublicSearchByResi,
 } from "@/server/package-service";
 import { type PublicPackageQuery, type PublicPackageRow } from "@/server/db";
 import {
@@ -24,7 +40,7 @@ import {
   validateGoogleDataSourceUrl,
 } from "@/server/security";
 import { buildPdfFilename, determinePdfOrientation, sanitizeExportColumns } from "@/lib/pdf-export";
-import { DEFAULT_PDF_COLUMN_KEYS } from "@/lib/tracking";
+import { DEFAULT_PDF_COLUMN_KEYS, type NormalizedPackage } from "@/lib/tracking";
 
 describe("Operational Admin Features & Security", () => {
   beforeEach(() => {
@@ -40,7 +56,7 @@ describe("Operational Admin Features & Security", () => {
   it("normalizes multi-source records (CSV sheet + PostgreSQL row) into a unified shape", () => {
     const csv = [
       "Nomor Resi,Nama Konsumen,Tanggal Masuk,Jenis Jastip,Berat,Status,Keterangan",
-      "PLNSBY-1001,Budi Santoso,2026-11-05,Jastip Pelni,12.5,Diterima Gudang,Kardus besar",
+      "PLNSBY-1001,Budi Santoso,2026-11-05,Jasip Hemat,12.5,Diterima Gudang,Kardus besar",
       "PLNSBY-1002,Siti Aminah,06/11/2026,Jastip Pelni,4,Dalam Perjalanan,Fragile",
     ].join("\n");
 
@@ -64,10 +80,13 @@ describe("Operational Admin Features & Security", () => {
       customerName: "Budi Santoso",
       warehouseLocation: "Surabaya",
       warehouseArrivedAt: "2026-11-05",
-      status: "Sudah Diterima di Gudang",
+      serviceType: "Jastip Pelni",
+      status: "Dalam Perjalanan",
+      arrivedAtDestination: false,
       weight: "12.5",
       notes: "Kardus besar",
     });
+
     expect(parsed.packages[1]).toMatchObject({
       resi: "PLNSBY-1002",
       warehouseArrivedAt: "2026-11-06",
@@ -107,6 +126,131 @@ describe("Operational Admin Features & Security", () => {
     expect(resolvePackageStatus({ rawStatus: "BELUM_DIAMBIL" }).status).toBe("Belum Diambil");
   });
 
+  it("detects Manokwari and Surabaya sheet headers without mistaking Nama Jastip for a customer", () => {
+    const manokwariHeaders = [
+      "Tgl Masuk",
+      "No Resi",
+      "No.",
+      "Nama Jastip",
+      "Penerima",
+      "Berat Barang",
+      "P/L/T",
+    ];
+    const manokwariIndexes = detectColumnIndexes(manokwariHeaders);
+    expect(manokwariIndexes.warehouseArrivedAt).toBe(0);
+    expect(manokwariIndexes.resi).toBe(1);
+    expect(manokwariIndexes.customerName).toBe(4);
+    expect(manokwariIndexes.weight).toBe(5);
+
+    const manokwariCsv = [
+      "File Manokwari",
+      manokwariHeaders.join(","),
+      ",,,,Sub-header,,",
+      "",
+      "",
+      "05/11/2026,PLN-001,1,ANGGUN,Siti Aminah,2 kg,",
+      "06/11/2026,,2,ANGGUN,Tanpa Resi,3 kg,",
+    ].join("\n");
+    const manokwariParsed = parseCsvIntoNormalizedPackages(
+      manokwariCsv,
+      {
+        id: "manokwari",
+        name: "Manokwari",
+        sourceType: "google_sheets_csv",
+        serviceType: "Jastip Pelni",
+        warehouseLocation: "Manokwari",
+        columnMapping: {},
+        syncStartDate: null,
+      },
+      null,
+    );
+    expect(manokwariParsed.packages).toHaveLength(1);
+    expect(manokwariParsed.packages[0]).toMatchObject({
+      resi: "PLN-001",
+      customerName: "Siti Aminah",
+      warehouseArrivedAt: "2026-11-05",
+      weight: "2 kg",
+    });
+    expect(manokwariParsed.summary.rowsSkipped).toBeGreaterThanOrEqual(1);
+
+    const surabayaHeaders = [
+      "Tanggal Masuk",
+      "No Resi",
+      "Nama Konsumen",
+      "Berat (gram)",
+      "P/L/T",
+      "Jenis Packing",
+      "Nama Kapal",
+      "ETD",
+      "NOMOR PAKET",
+    ];
+    const surabayaIndexes = detectColumnIndexes(surabayaHeaders);
+    expect(surabayaIndexes.warehouseArrivedAt).toBe(0);
+    expect(surabayaIndexes.customerName).toBe(2);
+    expect(surabayaIndexes.weight).toBe(3);
+
+    const surabayaParsed = parseCsvIntoNormalizedPackages(
+      [
+        "Judul Surabaya",
+        "Informasi tab",
+        surabayaHeaders.join(","),
+        "21-11-2026,SBY-001,Budi Santoso,1500,,,,,",
+      ].join("\n"),
+      {
+        id: "surabaya",
+        name: "Surabaya",
+        sourceType: "google_sheets_csv",
+        serviceType: "Jastip Pelni",
+        warehouseLocation: "Surabaya",
+        columnMapping: {},
+        syncStartDate: null,
+      },
+      null,
+    );
+    expect(surabayaParsed.packages[0]).toMatchObject({
+      resi: "SBY-001",
+      customerName: "Budi Santoso",
+      warehouseArrivedAt: "2026-11-21",
+      weight: "1500",
+    });
+  });
+
+  it("skips placeholder resis and trims repeated whitespace without changing weight", () => {
+    expect(detectColumnIndexes(["No Resi", "Nama Konsumen", "Berat"])).toMatchObject({
+      customerName: 1,
+      weight: 2,
+    });
+    const parsed = parseCsvIntoNormalizedPackages(
+      [
+        "No Resi,Nama Konsumen,Berat",
+        "PRIBADI,Ignore One,1",
+        "GOJEK,Ignore Two,2",
+        "RESI TIDAK JELAS,Ignore Three,3",
+        "TIDAK JELAS,Ignore Four,4",
+        "-,Ignore Five,5",
+        "VALID-001,  Budi   Santoso  ,1.5",
+        "VALID-002,12345,250",
+      ].join("\n"),
+      {
+        id: "placeholders",
+        name: "Placeholders",
+        sourceType: "google_sheets_csv",
+        serviceType: "Jastip Pelni",
+        warehouseLocation: "Surabaya",
+        columnMapping: {},
+        syncStartDate: null,
+      },
+      null,
+    );
+
+    expect(parsed.summary.rowsSkipped).toBe(5);
+    expect(parsed.packages).toHaveLength(2);
+    expect(parsed.packages.map((pkg) => [pkg.customerName, pkg.weight])).toEqual([
+      ["Budi Santoso", "1.5"],
+      ["12345", "250"],
+    ]);
+  });
+
   it("enforces syncStartDate and skips legacy rows before September 2026", () => {
     expect(isOnOrAfterSyncStartDate("2026-08-31", "2026-09-01")).toBe(false);
     expect(isOnOrAfterSyncStartDate("2026-09-01", "2026-09-01")).toBe(true);
@@ -135,6 +279,34 @@ describe("Operational Admin Features & Security", () => {
     expect(parsed.summary.rowsSkippedBeforeStartDate).toBe(1);
     expect(parsed.summary.rowsValid).toBe(1);
     expect(parsed.packages[0]?.resi).toBe("NEW-01");
+  });
+
+  it("uses the later two-month sync cutoff with an injected current date", () => {
+    const now = new Date("2026-12-03T12:00:00.000Z");
+    const effectiveStart = getEffectiveSyncStartDate(null, "2026-09-01", 2, now);
+    expect(effectiveStart).toBe("2026-10-03");
+
+    const parsed = parseCsvIntoNormalizedPackages(
+      [
+        "No Resi,Nama Konsumen,Tanggal Masuk",
+        "OLD-01,Konsumen Lama,2026-10-02",
+        "NEW-01,Konsumen Baru,2026-10-03",
+        "NO-DATE,Konsumen Tanpa Tanggal,",
+      ].join("\n"),
+      {
+        id: "rolling-window",
+        name: "Rolling Window",
+        sourceType: "google_sheets_csv",
+        serviceType: "Jastip Pelni",
+        warehouseLocation: "Surabaya",
+        columnMapping: {},
+        syncStartDate: null,
+      },
+      effectiveStart,
+    );
+
+    expect(parsed.summary.rowsSkippedBeforeStartDate).toBe(1);
+    expect(parsed.packages.map((pkg) => pkg.resi)).toEqual(["NEW-01", "NO-DATE"]);
   });
 
   it("searches the tracking database as the source of truth and can include all history", async () => {
@@ -181,6 +353,322 @@ describe("Operational Admin Features & Security", () => {
     expect(queryValues).toEqual(["ARCH-123"]);
   });
 
+  it("keeps unpicked packages outside the window while filtering picked-up history", async () => {
+    await saveOperationalSettings(
+      { searchWindowMonths: 2, applySearchWindowToPublic: true },
+      "owner@test.com",
+    );
+    const dateMonthsAgo = (months: number) => {
+      const current = new Date();
+      return new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth() - months, 1))
+        .toISOString()
+        .slice(0, 10);
+    };
+    const rows: PublicPackageRow[] = [
+      {
+        resi: "UNPICKED-OLD",
+        customer_name: "Window Customer",
+        package_number: null,
+        package_date: dateMonthsAgo(6),
+        last_updated: dateMonthsAgo(6),
+        service_type: "Jastip Pelni",
+        route: null,
+        last_location: "Surabaya",
+        real_weight: "2",
+        volume_weight: null,
+        billable_weight: "2",
+        total_shipping: "10000",
+        all_picked_up: false,
+        arrived_at_destination: false,
+      },
+      {
+        resi: "PICKED-OLD",
+        customer_name: "Window Customer",
+        package_number: null,
+        package_date: dateMonthsAgo(6),
+        last_updated: dateMonthsAgo(6),
+        service_type: "Jastip Pelni",
+        route: null,
+        last_location: "Manokwari",
+        real_weight: "2",
+        volume_weight: null,
+        billable_weight: "2",
+        total_shipping: "10000",
+        all_picked_up: true,
+        arrived_at_destination: true,
+      },
+      {
+        resi: "PICKED-RECENT",
+        customer_name: "Window Customer",
+        package_number: null,
+        package_date: dateMonthsAgo(1),
+        last_updated: dateMonthsAgo(1),
+        service_type: "Jastip Pelni",
+        route: null,
+        last_location: "Manokwari",
+        real_weight: "2",
+        volume_weight: null,
+        billable_weight: "2",
+        total_shipping: "10000",
+        all_picked_up: true,
+        arrived_at_destination: true,
+      },
+    ];
+    const query: PublicPackageQuery = async (_text, values) => ({
+      rows:
+        values.length === 0 || values[0] === "Window Customer"
+          ? rows
+          : rows.filter((row) => row.resi === values[0]),
+    });
+
+    const nameResults = await unifiedPublicSearchByName("Window Customer", query, async () => [
+      "PICKED-OLD",
+      "PICKED-RECENT",
+    ]);
+    expect(nameResults.map((pkg) => pkg.resi)).toEqual(["UNPICKED-OLD", "PICKED-RECENT"]);
+    expect(nameResults[0]).toMatchObject({
+      customerName: null,
+      realWeight: null,
+      totalShipping: null,
+      status: "Dalam Perjalanan",
+    });
+    await expect(unifiedPublicSearchByResi("PICKED-OLD", query, async () => false)).resolves.toBe(
+      null,
+    );
+    await expect(
+      unifiedPublicSearchByResi("UNPICKED-OLD", query, async () => false),
+    ).resolves.toMatchObject({ resi: "UNPICKED-OLD", status: "Dalam Perjalanan" });
+    await expect(
+      unifiedPublicSearchByResi("PICKED-RECENT", query, async () => false),
+    ).resolves.toMatchObject({ resi: "PICKED-RECENT", status: "Sudah Diambil" });
+
+    const adminSearch = await searchPackagesForAdmin("UNPICKED-OLD", {}, query);
+    expect(adminSearch.results.map((pkg) => pkg.resi)).toEqual(["UNPICKED-OLD"]);
+    const adminFilter = await filterPackagesForAdmin({}, query);
+    expect(adminFilter.packages.map((pkg) => pkg.resi).sort()).toEqual([
+      "PICKED-RECENT",
+      "UNPICKED-OLD",
+    ]);
+
+    await saveOperationalSettings({ applySearchWindowToPublic: false }, "owner@test.com");
+    await expect(
+      unifiedPublicSearchByResi("PICKED-OLD", query, async () => false),
+    ).resolves.toMatchObject({ resi: "PICKED-OLD", status: "Sudah Diambil" });
+  });
+
+  it("queries matching active cache rows and preserves exact-name fallback matching", async () => {
+    const activePackage: NormalizedPackage = {
+      id: "cache:active",
+      resi: "CACHE-001",
+      customerName: "Budi   Santoso",
+      packageNumber: null,
+      serviceType: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      warehouseLocation: "Surabaya",
+      warehouseArrivedAt: "2026-11-01",
+      lastUpdated: "2026-11-01",
+      status: "Dalam Perjalanan",
+      arrivedAtDestination: false,
+      pickedUp: false,
+      weight: "2 kg",
+      realWeight: "2 kg",
+      volumeWeight: null,
+      billableWeight: "2 kg",
+      price: null,
+      notes: null,
+      sourceId: "gs-pelni-surabaya",
+      sourceName: "Jastip Pelni Surabaya",
+      sourceType: "google_sheets_csv",
+      syncedAt: "2026-11-01T00:00:00.000Z",
+    };
+    const inactivePackage = {
+      ...activePackage,
+      id: "cache:inactive",
+      sourceId: "inactive-source",
+    };
+    resetOpsStoreForTest([activePackage, inactivePackage]);
+    registerOpsPoolResolver(() => null, false);
+
+    await expect(findCachedPackagesByResi(" cache-001 ")).resolves.toEqual([activePackage]);
+    await expect(findCachedPackagesByName("  budi santoso ")).resolves.toEqual([activePackage]);
+    await expect(findCachedPackagesByResi("CACHE-002")).resolves.toEqual([]);
+
+    const row = {
+      id: "db-cache-1",
+      resi: "DB-001",
+      customer_name: "Dewi Putri",
+      service_type: "Jastip Pelni",
+      route: null,
+      warehouse_location: "Surabaya",
+      warehouse_arrived_at: "2026-11-01",
+      last_updated: "2026-11-01",
+      status: "Dalam Perjalanan",
+      arrived_at_destination: false,
+      picked_up: false,
+      weight: "1",
+      real_weight: "1",
+      volume_weight: null,
+      billable_weight: "1",
+      price: null,
+      notes: null,
+      source_id: "gs-pelni-surabaya",
+      source_name: "Jastip Pelni Surabaya",
+      source_type: "google_sheets_csv",
+      synced_at: "2026-11-01T00:00:00.000Z",
+    };
+    const query = async (text: string, values: string[]) => {
+      expect(text).toContain("JOIN data_sources ds");
+      expect(text).toContain("ds.is_active = TRUE");
+      if (text.includes("UPPER(pc.resi)")) {
+        expect(values).toEqual(["DB-001"]);
+      } else {
+        expect(text).toContain("LOWER(pc.customer_name) = LOWER($1)");
+        expect(values).toEqual(["dewi putri"]);
+      }
+      return { rows: [row] };
+    };
+
+    await expect(findCachedPackagesByResi("db-001", query)).resolves.toMatchObject([
+      { resi: "DB-001", customerName: "Dewi Putri" },
+    ]);
+    await expect(findCachedPackagesByName("dewi putri", query)).resolves.toMatchObject([
+      { resi: "DB-001", customerName: "Dewi Putri" },
+    ]);
+  });
+
+  it("writes package cache in batches and rolls back a failed replacement", async () => {
+    const packages: NormalizedPackage[] = Array.from({ length: 1001 }, (_, index) => ({
+      id: `batch-${index}`,
+      resi: `BATCH-${index}`,
+      customerName: "Batch Customer",
+      packageNumber: null,
+      serviceType: "Jastip Pelni",
+      route: null,
+      warehouseLocation: "Surabaya",
+      warehouseArrivedAt: "2026-11-01",
+      lastUpdated: "2026-11-01",
+      status: "Dalam Perjalanan",
+      arrivedAtDestination: false,
+      pickedUp: false,
+      weight: null,
+      realWeight: null,
+      volumeWeight: null,
+      billableWeight: null,
+      price: null,
+      notes: null,
+      sourceId: "batch-source",
+      sourceName: "Batch Source",
+      sourceType: "google_sheets_csv",
+      syncedAt: "2026-11-01T00:00:00.000Z",
+    }));
+    const statements: Array<{ text: string; values: Array<string | number | boolean | null> }> = [];
+    let released = false;
+    const client = {
+      query: async (
+        text: string,
+        values: Array<string | number | boolean | null> = [],
+      ): Promise<unknown> => {
+        statements.push({ text, values });
+        return {};
+      },
+      release: () => {
+        released = true;
+      },
+    };
+
+    await replacePackagesForSource("batch-source", packages, client);
+    const inserts = statements.filter(({ text }) => text.includes("INSERT INTO package_cache"));
+    expect(inserts.map(({ values }) => values.length)).toEqual([500 * 21, 500 * 21, 21]);
+    expect(
+      inserts.flatMap(({ values }) => values.filter((_value, index) => index % 21 === 0)),
+    ).toEqual(packages.map((pkg) => pkg.id));
+    expect(statements.map(({ text }) => text.trim())).toEqual([
+      "BEGIN",
+      "DELETE FROM package_cache WHERE source_id = $1",
+      ...inserts.map(({ text }) => text),
+      "COMMIT",
+    ]);
+    expect(released).toBe(true);
+
+    const failedStatements: string[] = [];
+    const failingClient = {
+      query: async (text: string): Promise<unknown> => {
+        failedStatements.push(text.trim());
+        if (text.includes("INSERT INTO package_cache")) throw new Error("insert failed");
+        return {};
+      },
+      release: () => {},
+    };
+    await expect(
+      replacePackagesForSource("batch-source", packages.slice(0, 1), failingClient),
+    ).rejects.toThrow("insert failed");
+    expect(failedStatements).toEqual([
+      "BEGIN",
+      "DELETE FROM package_cache WHERE source_id = $1",
+      expect.stringContaining("INSERT INTO package_cache"),
+      "ROLLBACK",
+    ]);
+  });
+
+  it("uses a single scheduled run and continues after one source throws", async () => {
+    registerOpsPoolResolver(() => null, false);
+    resetOpsStoreForTest();
+    await expect(getOperationalSettings()).resolves.toMatchObject({
+      searchWindowMonths: 2,
+      applySearchWindowToPublic: true,
+    });
+    expect(getSyncIntervalMinutes(undefined)).toBe(30);
+    expect(getSyncIntervalMinutes("0")).toBe(0);
+    expect(getSyncIntervalMinutes("45")).toBe(45);
+    expect(getSyncIntervalMinutes("invalid")).toBeNull();
+
+    let rejectFirst!: (error: Error) => void;
+    const firstSourceGate = new Promise<never>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    const attemptedSources: string[] = [];
+    const recordedFailures: string[] = [];
+    const syncSource = async (id: string) => {
+      attemptedSources.push(id);
+      if (id === "gs-pelni-surabaya") await firstSourceGate;
+      return {
+        ok: true,
+        summary: {
+          rowsRead: 0,
+          rowsValid: 0,
+          rowsSkipped: 0,
+          rowsSkippedBeforeStartDate: 0,
+          rowsError: 0,
+          syncedAt: new Date().toISOString(),
+        },
+      };
+    };
+    const recordFailure = async (id: string) => {
+      recordedFailures.push(id);
+    };
+
+    const scheduledRun = syncActiveDataSources(syncSource, recordFailure);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await syncActiveDataSources(syncSource, recordFailure);
+    expect(attemptedSources).toEqual(["gs-pelni-surabaya"]);
+
+    rejectFirst(new Error("source unavailable"));
+    await scheduledRun;
+    expect(attemptedSources).toEqual(["gs-pelni-surabaya", "gs-reguler-jakarta"]);
+    expect(recordedFailures).toEqual(["gs-pelni-surabaya"]);
+  });
+
+  it("prevents overlapping manual syncs for the same source", async () => {
+    const results = await Promise.all([
+      syncDataSourceById("missing-source"),
+      syncDataSourceById("missing-source"),
+    ]);
+    expect(results.map((result) => result.summary.message).sort()).toEqual([
+      "Sinkronisasi sumber ini sedang berjalan.",
+      "Sumber data tidak ditemukan.",
+    ]);
+  });
+
   it("displays every database candidate and surfaces tracking query failures", async () => {
     const rows: PublicPackageRow[] = ["Pelanggan Pertama", "Pelanggan Kedua"].map(
       (customer_name) => ({
@@ -202,11 +690,7 @@ describe("Operational Admin Features & Security", () => {
     );
     const query: PublicPackageQuery = async (_text, _values) => ({ rows });
 
-    const result = await searchPackagesForAdmin(
-      "SHARED-777",
-      { includeAllHistory: true },
-      query,
-    );
+    const result = await searchPackagesForAdmin("SHARED-777", { includeAllHistory: true }, query);
     expect(result.isAmbiguous).toBe(true);
     expect(result.results).toHaveLength(2);
     expect(result.distinctCustomers).toEqual(["Pelanggan Pertama", "Pelanggan Kedua"]);
@@ -336,7 +820,7 @@ describe("Operational Admin Features & Security", () => {
     expect(result.excludedByWindowCount).toBe(0);
 
     const pagedResult = await filterPackagesForAdmin({ page: 2, pageSize: 1 }, query);
-    expect(pagedResult.total).toBe(4);
+    expect(pagedResult.total).toBe(5);
     expect(pagedResult.packages).toHaveLength(1);
 
     const failingQuery: PublicPackageQuery = async () => {

@@ -36,12 +36,13 @@ interface OpsFileStore {
 
 const DATA_DIR = path.resolve(process.cwd(), "data");
 const OPS_FILE = path.join(DATA_DIR, "ops-store.json");
+const PACKAGE_CACHE_BATCH_SIZE = 500;
 
 function createDefaultSettings(): AppOperationalSettings {
   return {
     syncStartDate: "2026-09-01",
-    searchWindowMonths: 3,
-    applySearchWindowToPublic: false,
+    searchWindowMonths: 2,
+    applySearchWindowToPublic: true,
     lastGlobalSyncAt: null,
     updatedBy: null,
     updatedAt: new Date().toISOString(),
@@ -198,8 +199,8 @@ export async function ensureOpsSchema(client: pg.PoolClient): Promise<void> {
     CREATE TABLE IF NOT EXISTS app_settings (
       id VARCHAR(64) PRIMARY KEY,
       sync_start_date VARCHAR(32) NOT NULL DEFAULT '2026-09-01',
-      search_window_months INTEGER NOT NULL DEFAULT 3,
-      apply_search_window_to_public BOOLEAN NOT NULL DEFAULT FALSE,
+      search_window_months INTEGER NOT NULL DEFAULT 2,
+      apply_search_window_to_public BOOLEAN NOT NULL DEFAULT TRUE,
       last_global_sync_at TIMESTAMP NULL,
       updated_by VARCHAR(255) NULL,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -329,7 +330,7 @@ export async function getOperationalSettings(): Promise<AppOperationalSettings> 
       if (row) {
         return {
           syncStartDate: String(row.sync_start_date ?? "2026-09-01"),
-          searchWindowMonths: Number(row.search_window_months ?? 3),
+          searchWindowMonths: Number(row.search_window_months ?? 2),
           applySearchWindowToPublic: Boolean(row.apply_search_window_to_public),
           lastGlobalSyncAt: row.last_global_sync_at
             ? new Date(row.last_global_sync_at).toISOString()
@@ -660,48 +661,23 @@ export async function archiveDataSource(id: string): Promise<DataSourceRecord | 
 export async function replacePackagesForSource(
   sourceId: string,
   packages: NormalizedPackage[],
+  clientOverride?: {
+    query: (text: string, values?: Array<string | number | boolean | null>) => Promise<unknown>;
+    release: () => void;
+  },
 ): Promise<void> {
-  inMemoryOpsStore.packageCache = [
-    ...inMemoryOpsStore.packageCache.filter((pkg) => pkg.sourceId !== sourceId),
-    ...packages,
-  ];
-  saveOpsStore(inMemoryOpsStore);
-
   const pool = getPool();
-  if (pool) {
-    const client = await pool.connect();
+  const client = clientOverride ?? (pool ? await pool.connect() : undefined);
+  if (client) {
     try {
       await client.query("BEGIN");
       await client.query("DELETE FROM package_cache WHERE source_id = $1", [sourceId]);
-      for (const pkg of packages) {
-        await client.query(
-          `INSERT INTO package_cache (
-             id, resi, customer_name, service_type, route, warehouse_location,
-             warehouse_arrived_at, last_updated, status, arrived_at_destination,
-             picked_up, weight, real_weight, volume_weight, billable_weight,
-             price, notes, source_id, source_name, source_type, synced_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
-           ON CONFLICT (id) DO UPDATE SET
-             resi = EXCLUDED.resi,
-             customer_name = EXCLUDED.customer_name,
-             service_type = EXCLUDED.service_type,
-             route = EXCLUDED.route,
-             warehouse_location = EXCLUDED.warehouse_location,
-             warehouse_arrived_at = EXCLUDED.warehouse_arrived_at,
-             last_updated = EXCLUDED.last_updated,
-             status = EXCLUDED.status,
-             arrived_at_destination = EXCLUDED.arrived_at_destination,
-             picked_up = EXCLUDED.picked_up,
-             weight = EXCLUDED.weight,
-             real_weight = EXCLUDED.real_weight,
-             volume_weight = EXCLUDED.volume_weight,
-             billable_weight = EXCLUDED.billable_weight,
-             price = EXCLUDED.price,
-             notes = EXCLUDED.notes,
-             source_name = EXCLUDED.source_name,
-             source_type = EXCLUDED.source_type,
-             synced_at = EXCLUDED.synced_at`,
-          [
+      for (let offset = 0; offset < packages.length; offset += PACKAGE_CACHE_BATCH_SIZE) {
+        const batch = packages.slice(offset, offset + PACKAGE_CACHE_BATCH_SIZE);
+        const values: Array<string | number | boolean | null> = [];
+        const tuples = batch.map((pkg) => {
+          const firstIndex = values.length + 1;
+          values.push(
             pkg.id,
             pkg.resi,
             pkg.customerName,
@@ -723,62 +699,166 @@ export async function replacePackagesForSource(
             pkg.sourceName,
             pkg.sourceType,
             pkg.syncedAt,
-          ],
+          );
+          return `(${Array.from({ length: 21 }, (_, index) => `$${firstIndex + index}`).join(",")})`;
+        });
+        await client.query(
+          `INSERT INTO package_cache (
+             id, resi, customer_name, service_type, route, warehouse_location,
+             warehouse_arrived_at, last_updated, status, arrived_at_destination,
+             picked_up, weight, real_weight, volume_weight, billable_weight,
+             price, notes, source_id, source_name, source_type, synced_at
+           ) VALUES ${tuples.join(",")}
+           ON CONFLICT (id) DO UPDATE SET
+             resi = EXCLUDED.resi,
+             customer_name = EXCLUDED.customer_name,
+             service_type = EXCLUDED.service_type,
+             route = EXCLUDED.route,
+             warehouse_location = EXCLUDED.warehouse_location,
+             warehouse_arrived_at = EXCLUDED.warehouse_arrived_at,
+             last_updated = EXCLUDED.last_updated,
+             status = EXCLUDED.status,
+             arrived_at_destination = EXCLUDED.arrived_at_destination,
+             picked_up = EXCLUDED.picked_up,
+             weight = EXCLUDED.weight,
+             real_weight = EXCLUDED.real_weight,
+             volume_weight = EXCLUDED.volume_weight,
+             billable_weight = EXCLUDED.billable_weight,
+             price = EXCLUDED.price,
+             notes = EXCLUDED.notes,
+             source_name = EXCLUDED.source_name,
+             source_type = EXCLUDED.source_type,
+             synced_at = EXCLUDED.synced_at`,
+          values,
         );
       }
       await client.query("COMMIT");
     } catch (err) {
-      await client.query("ROLLBACK").catch(() => {});
-      console.warn("Failed saving package_cache to PostgreSQL:", err);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Failed rolling back package_cache transaction:", rollbackError);
+      }
+      throw err;
     } finally {
       client.release();
     }
   }
+
+  inMemoryOpsStore.packageCache = [
+    ...inMemoryOpsStore.packageCache.filter((pkg) => pkg.sourceId !== sourceId),
+    ...packages,
+  ];
+  saveOpsStore(inMemoryOpsStore);
 }
 
-export async function listCachedPackages(): Promise<NormalizedPackage[]> {
-  const activeSources = new Set(
-    (await listStoredDataSources(false)).filter((s) => s.isActive).map((s) => s.id),
-  );
+type CachedPackageQuery = (
+  text: string,
+  values: string[],
+) => Promise<{ rows: Array<Record<string, unknown>> }>;
 
+function mapCachedPackageRow(row: Record<string, unknown>): NormalizedPackage {
+  return {
+    id: String(row.id),
+    resi: String(row.resi),
+    customerName: String(row.customer_name ?? ""),
+    packageNumber: null,
+    serviceType: String(row.service_type ?? "Paket"),
+    route: row.route ? String(row.route) : null,
+    warehouseLocation: String(row.warehouse_location ?? "Gudang Jastip"),
+    warehouseArrivedAt: row.warehouse_arrived_at ? String(row.warehouse_arrived_at) : null,
+    lastUpdated: row.last_updated ? String(row.last_updated) : null,
+    status: row.status as NormalizedPackage["status"],
+    arrivedAtDestination: Boolean(row.arrived_at_destination),
+    pickedUp: Boolean(row.picked_up),
+    weight: row.weight ? String(row.weight) : null,
+    realWeight: row.real_weight ? String(row.real_weight) : null,
+    volumeWeight: row.volume_weight ? String(row.volume_weight) : null,
+    billableWeight: row.billable_weight ? String(row.billable_weight) : null,
+    price: row.price ? String(row.price) : null,
+    notes: row.notes ? String(row.notes) : null,
+    sourceId: String(row.source_id),
+    sourceName: String(row.source_name),
+    sourceType: row.source_type as NormalizedPackage["sourceType"],
+    syncedAt: row.synced_at
+      ? new Date(String(row.synced_at)).toISOString()
+      : new Date().toISOString(),
+  };
+}
+
+async function findCachedPackages(
+  whereSql: string,
+  values: string[],
+  matchesInMemory: (pkg: NormalizedPackage) => boolean,
+  queryOverride?: CachedPackageQuery,
+): Promise<NormalizedPackage[]> {
+  const query = `SELECT pc.*
+    FROM package_cache pc
+    JOIN data_sources ds
+      ON ds.id = pc.source_id
+     AND ds.is_active = TRUE
+     AND ds.is_archived = FALSE
+    WHERE ${whereSql}
+    ORDER BY pc.synced_at DESC`;
   const pool = getPool();
-  if (pool) {
+
+  const executeQuery: CachedPackageQuery | undefined =
+    queryOverride ??
+    (pool
+      ? (text, queryValues) => pool.query<Record<string, unknown>>(text, queryValues)
+      : undefined);
+  if (executeQuery) {
     try {
-      const res = await pool.query("SELECT * FROM package_cache ORDER BY synced_at DESC");
-      return res.rows
-        .filter((row) => activeSources.has(String(row.source_id)))
-        .map((row): NormalizedPackage => ({
-          id: String(row.id),
-          resi: String(row.resi),
-          customerName: String(row.customer_name ?? ""),
-          packageNumber: null,
-          serviceType: String(row.service_type ?? "Paket"),
-          route: row.route ? String(row.route) : null,
-          warehouseLocation: String(row.warehouse_location ?? "Gudang Jastip"),
-          warehouseArrivedAt: row.warehouse_arrived_at ? String(row.warehouse_arrived_at) : null,
-          lastUpdated: row.last_updated ? String(row.last_updated) : null,
-          status: row.status as NormalizedPackage["status"],
-          arrivedAtDestination: Boolean(row.arrived_at_destination),
-          pickedUp: Boolean(row.picked_up),
-          weight: row.weight ? String(row.weight) : null,
-          realWeight: row.real_weight ? String(row.real_weight) : null,
-          volumeWeight: row.volume_weight ? String(row.volume_weight) : null,
-          billableWeight: row.billable_weight ? String(row.billable_weight) : null,
-          price: row.price ? String(row.price) : null,
-          notes: row.notes ? String(row.notes) : null,
-          sourceId: String(row.source_id),
-          sourceName: String(row.source_name),
-          sourceType: row.source_type as NormalizedPackage["sourceType"],
-          syncedAt: row.synced_at
-            ? new Date(String(row.synced_at)).toISOString()
-            : new Date().toISOString(),
-        }));
+      const result = await executeQuery(query, values);
+      return result.rows.map(mapCachedPackageRow);
     } catch (err) {
       console.warn("Failed querying package_cache from PostgreSQL:", err);
     }
   }
 
-  return inMemoryOpsStore.packageCache.filter((pkg) => activeSources.has(pkg.sourceId));
+  const activeSources = new Set(
+    inMemoryOpsStore.dataSources
+      .filter((source) => source.isActive && !source.isArchived)
+      .map((source) => source.id),
+  );
+  return inMemoryOpsStore.packageCache.filter(
+    (pkg) => activeSources.has(pkg.sourceId) && matchesInMemory(pkg),
+  );
+}
+
+export async function listCachedPackages(): Promise<NormalizedPackage[]> {
+  return findCachedPackages("TRUE", [], () => true);
+}
+
+export async function findCachedPackagesByResi(
+  resi: string,
+  queryOverride?: CachedPackageQuery,
+): Promise<NormalizedPackage[]> {
+  const normalizedResi = resi.trim().toUpperCase();
+  if (!normalizedResi) return [];
+  return findCachedPackages(
+    "UPPER(pc.resi) = UPPER($1)",
+    [normalizedResi],
+    (pkg) => pkg.resi.trim().toUpperCase() === normalizedResi,
+    queryOverride,
+  );
+}
+
+export async function findCachedPackagesByName(
+  name: string,
+  queryOverride?: CachedPackageQuery,
+): Promise<NormalizedPackage[]> {
+  const normalizedName = name.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!normalizedName) return [];
+  return findCachedPackages(
+    `(
+      LOWER(pc.customer_name) = LOWER($1)
+      OR LOWER(REGEXP_REPLACE(BTRIM(pc.customer_name), '\\s+', ' ', 'g')) = LOWER($1)
+    )`,
+    [normalizedName],
+    (pkg) => pkg.customerName.trim().replace(/\s+/g, " ").toLowerCase() === normalizedName,
+    queryOverride,
+  );
 }
 
 export async function appendAuditLog(entry: {
@@ -896,6 +976,7 @@ export async function findDbAdminUser(email: string): Promise<StoredAdminUser | 
   );
 }
 
-export function resetOpsStoreForTest() {
+export function resetOpsStoreForTest(packageCache: NormalizedPackage[] = []) {
   inMemoryOpsStore = createInitialStore();
+  inMemoryOpsStore.packageCache = packageCache;
 }

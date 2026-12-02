@@ -28,6 +28,7 @@ import {
 import {
   filterPackagesForAdmin,
   searchPackagesForAdmin,
+  startDataSourceSyncScheduler,
   syncDataSourceById,
   testDataSourceConnection,
   unifiedPublicSearchByName,
@@ -37,8 +38,14 @@ import { checkRateLimit, validateGoogleDataSourceUrl, verifyPassword } from "./s
 
 dotenv.config();
 
-// Initialize database on boot
-initDatabase().catch(console.error);
+// Initialize storage before the process-local data-source scheduler starts.
+initDatabase()
+  .catch((err: unknown) => {
+    console.error("Database initialization failed:", err);
+  })
+  .then(() => {
+    if (process.env.NODE_ENV !== "test") startDataSourceSyncScheduler();
+  });
 
 export const app = express();
 

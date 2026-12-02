@@ -1,359 +1,291 @@
-# Product Requirements Document (PRD) — Jastip Anggun Jaya
+# Product Requirements Document — Jastip Anggun Jaya
 
-**Versi Dokumen:** 1.1  
-**Tanggal:** November 2026  
-**Nama Aplikasi:** Jastip Anggun Jaya (`tanstack_start_ts`)  
-**Domain Produksi:** `https://jastipanggun.com`  
+| Metadata           | Nilai                                                           |
+| ------------------ | --------------------------------------------------------------- |
+| Jenis dokumen      | Dokumentasi produk _as-built_ (fitur yang benar-benar tersedia) |
+| Tanggal verifikasi | 30 November 2026                                                |
+| Versi              | 2.0                                                             |
+| Website produksi   | <https://jastipanggun.com>                                      |
 
----
+> Dokumen ini mencatat perilaku website yang terlihat dan implementasi pada repository, bukan rencana fitur. Konten produksi dapat berubah melalui CMS. Nilai/tarif yang tampil di website adalah konten CMS saat diakses; nilai default di source code bukan jaminan sama dengan konten produksi.
 
-## 1. Ringkasan Produk
+## 1. Ringkasan
 
-**Jastip Anggun Jaya** adalah aplikasi web full-stack (SSR + API + CMS Dashboard) untuk layanan jasa titip (jastip) dan pengiriman paket, barang kargo, serta kendaraan dengan rute utama dari **Jakarta, Surabaya, dan Makassar menuju Manokwari, Papua Barat**.
+Jastip Anggun Jaya adalah website layanan jasa titip dan pengiriman paket menuju Manokwari, Papua Barat. Website menyediakan informasi layanan dan tarif, kanal kontak WhatsApp, serta pelacakan paket berdasarkan nama konsumen atau nomor resi. Staf mengelola konten melalui dashboard `/admin`; Owner juga memperoleh alat pengelolaan sumber data dan audit.
 
-Aplikasi ini memiliki dua sisi utama:
-1. **Situs Publik Konsumen** — Menyajikan profil usaha, carousel informasi jadwal kapal/pengiriman, daftar layanan dan tabel tarif transparan, halaman kontak gudang dengan integrasi langsung WhatsApp, serta **sistem pelacakan paket real-time** berdasarkan nama konsumen atau nomor resi.
-2. **Dashboard Admin & CMS Terintegrasi (`/admin`)** — Pusat kendali konten tanpa kode untuk mengubah teks, tarif, gambar, galeri jadwal, identitas brand, dan data pengiriman di seluruh halaman publik, lengkap dengan fitur **Live Preview multi-perangkat (Desktop, Tablet, Mobile)** secara real-time.
+Website terdiri dari:
 
----
+- **Situs publik:** Beranda, Layanan & Tarif, Lacak Paket, dan Kontak.
+- **Dashboard privat:** login admin, editor CMS, pratinjau halaman, pencarian dan ekspor daftar paket, serta pengaturan operasional khusus Owner.
+- **Backend:** API HTTP untuk CMS, autentikasi, pelacakan, dan administrasi.
+- **Penyimpanan:** PostgreSQL untuk CMS/operasional jika dikonfigurasi, fallback berkas JSON lokal, database PostgreSQL pelacakan terpisah yang dibaca secara read-only, dan sumber Google Sheets yang dikonfigurasi.
 
-## 2. Target Pengguna & Aktor
+Tidak ada alur checkout, pembuatan pesanan konsumen, pembayaran online, akun konsumen, atau portal registrasi publik di website yang diverifikasi.
 
-| Aktor | Deskripsi | Hak Akses |
-| :--- | :--- | :--- |
-| **Konsumen / Publik** | Pelanggan yang ingin mengirim barang atau mengecek status & ongkir paket ke Manokwari. | Mengakses `/`, `/layanan`, `/lacak`, `/kontak`, menghubungi admin via WhatsApp, serta mencari status paket melalui `/api/public/track` (data sensitif disensor selama paket in-transit). |
-| **Admin (`ADMIN`)** | Staf operasional harian jastip (dikonfigurasi via `ADMIN_USERS` atau tabel `admin_users` dengan hash `scrypt`). | Login via `/admin`, mencari paket lengkap berdasarkan nomor resi (**Cari Paket**), memfilter dan mengekspor daftar paket ke **PDF**, serta mengelola konten CMS publik dan gambar/media. Tidak dapat mengakses pengaturan sumber data atau audit log. |
-| **Owner (`OWNER`)** | Pemilik usaha / administrator tertinggi (akun utama `.env` `ADMIN_EMAIL` otomatis berperan `OWNER`). | Seluruh hak akses `ADMIN` **ditambah** manajemen **Pengaturan Sumber Data** (CRUD sumber Google Sheets/Apps Script, Tes Koneksi, Sinkronisasi Data, Tanggal Mulai Sinkronisasi, Rentang Pencarian) serta panel **Riwayat Perubahan (Audit Log)** dan ekspor laporan. |
+## 2. Pengguna dan akses
 
----
+| Aktor               | Yang dapat dilakukan                                                                                                              |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Pengunjung/konsumen | Membaca halaman publik, melihat tarif, melacak paket dengan nama/resi, dan menghubungi admin melalui WhatsApp.                    |
+| `ADMIN`             | Login dashboard, mengedit konten website, mengelola data shipment CMS, mencari paket operasional, dan menyaring/mengekspor paket. |
+| `OWNER`             | Seluruh akses `ADMIN`, ditambah pengaturan operasional, sumber data, sinkronisasi, dan riwayat audit.                             |
 
-## 3. Arsitektur Teknis & Tech Stack
+Dashboard tidak menyediakan pendaftaran akun admin. Akun diperoleh dari konfigurasi server atau tabel `admin_users`. Pengunjung tanpa sesi tetap dapat membaca konten CMS, tetapi respons publik menyembunyikan array `shipments`.
 
-### 3.1 Stack Utama
-- **Frontend & SSR Framework:** React 19, TanStack Start (`@tanstack/react-start`), TanStack Router (`@tanstack/react-router` — file-based routing), TanStack React Query (`@tanstack/react-query`), Nitro (`3.0.260603-beta`).
-- **Styling & UI:** Tailwind CSS v4 (`@tailwindcss/vite`, OKLCH color tokens pada `src/styles.css`), `lucide-react`, `sonner` (toast notifications), `embla-carousel-react` (carousel galeri), komponen UI berbasis Radix UI (`src/components/ui/*`), font `Plus Jakarta Sans`.
-- **Backend & Server Entry:** Node.js + Express (`express`, `cors`) yang dijembatani melalui `handleFetchApi` di `src/server.ts` sehingga semua rute `/api/*` berjalan menyatu dalam server SSR Nitro/Vite.
-- **Database & Storage:**
-  1. **Database CMS & Operasional (`DATABASE_URL`):** PostgreSQL (`pg`) untuk tabel `cms_content`, `shipments`, `data_sources`, `app_settings`, `package_cache`, `audit_logs`, dan `admin_users`, dengan **fallback otomatis** ke penyimpanan file persisten lokal `data/cms-data.json` dan `data/ops-store.json` jika PostgreSQL belum aktif.
-  2. **Database Pelacakan Publik (`TRACKING_DATABASE_URL`):** PostgreSQL read-only terpisah (`-c default_transaction_read_only=on`, max 5 koneksi) yang membaca tabel `packages` (saat ini merujuk ke database `JASTIPNEW`). Tidak pernah dimodifikasi oleh aplikasi.
-  3. **Unified Package Layer (`src/server/package-service.ts`):** Satu lapisan normalisasi (`NormalizedPackage`) dan resolusi status yang digunakan bersama oleh **Pencarian Admin**, **Filter/Export Paket**, maupun **Tracking Publik (`/api/public/track`)**. Menggabungkan data dari `TRACKING_DATABASE_URL` (`packages`), `package_cache` (hasil sinkronisasi sumber data mandiri), serta Google Sheets/Apps Script legacy (`src/server/google-sheets.ts`, cache 30 detik).
-- **PDF Engine:** `jspdf` + `jspdf-autotable` (client-side via `src/lib/pdf-export.ts`) untuk menghasilkan laporan A4 multi-halaman secara cepat untuk ratusan baris data tanpa beban binary Chromium di server.
-- **Testing & Tooling:** TypeScript `5.8.3`, Vite `8.1.5`, Vitest `4.1.10`, JSDOM, ESLint, Prettier, `tsx`.
+## 3. Website publik
 
----
+Semua halaman publik menggunakan header/footer bersama dan tombol WhatsApp mengambang. Header responsif memuat logo/nama brand serta navigasi Beranda, Layanan & Tarif, Lacak Paket, dan Kontak. Tombol WhatsApp membuka `wa.me` dengan pesan dari konten website. Footer memuat deskripsi, navigasi, alamat, jam layanan, copyright, dan rute.
 
-## 4. Fitur & Spesifikasi Halaman Publik
+### 3.1 Beranda — `/`
 
-Seluruh halaman publik memakai tata letak global dari `src/routes/__root.tsx`:
-- **SSR Loader (`getPublicCMSData`):** Data CMS diambil langsung dari server saat render awal (`Route.loader`), dengan daftar `shipments` CMS disanitasi (`shipments: []`) agar tidak bocor ke publik.
-- **Komponen Global:**
-  - `SiteHeader` (`src/components/site-header.tsx`): Sticky navbar dengan logo dinamis, menu navigasi (`Beranda`, `Layanan & Tarif`, `Lacak Paket`, `Kontak`), tombol CTA WhatsApp `Hubungi Admin`, serta drawer menu responsif untuk mobile. **Tidak menampilkan tombol CMS/Admin** di navbar.
-  - `SiteFooter` (`src/components/site-footer.tsx`): Logo, tagline, deskripsi singkat, daftar menu navigasi publik, alamat gudang Manokwari, jam layanan, tombol `Hubungi Admin` (gradasi emas), copyright dinamis, dan rute kota.
-  - `WhatsAppFloat` (`src/components/whatsapp-float.tsx`): Tombol mengambang di kanan bawah menuju `wa.me` dengan nomor dan pesan template dari CMS.
+Halaman produksi yang diverifikasi menampilkan:
 
-### 4.1 Halaman Beranda (`/`) — `src/routes/index.tsx`
-1. **SEO & Structured Data:** Meta tag OpenGraph, Twitter card, canonical URL, dan `<script type="application/ld+json">` (`Organization` & `WebSite` schema.org).
-2. **Hero Banner:** Gambar latar penuh (`home.heroImage` fallback `src/assets/hero.jpg`) dengan overlay merah tua gradasi, badge rute (`Jakarta • Surabaya • Makassar → Manokwari`), judul 3 bagian (prefix, highlight teks gradasi emas, suffix), deskripsi, 2 tombol CTA (`Lacak Paket Saya` ke `/lacak` dan `Hubungi Admin` via WhatsApp), 3 poin kepercayaan (`Paket ditangani dengan aman`, `Pilihan layanan beragam`, `Status mudah dilacak`), dan 3 kotak angka statistik hero.
-3. **Carousel Informasi Terbaru (Jadwal Kapal & Pengiriman):** Tampil otomatis jika `home.gallerySlides` memiliki minimal 1 slide bergambar. Menggunakan Embla Carousel dengan judul dan deskripsi opsional per slide (maksimal 6 slide di CMS).
-4. **Layanan Kami:** Grid kartu untuk seluruh layanan pada CMS (`services`), menampilkan foto/ilustrasi layanan (atau panel gradien fallback + ikon), nama layanan, rute, tagline, harga mulai dari (`formatRupiah`), dan link langsung ke anchor layanan terkait di `/layanan#<id>`.
-5. **Cara Kerja:** 3 langkah pengiriman (`01 Kirim & Registrasi`, `02 Proses & Barcode`, `03 Tiba di Manokwari`).
-6. **Keunggulan (Kenapa Kami):** 4 kartu keunggulan dengan ikon (`ShieldCheck`, `Wallet`, `ScanBarcode`, `Headset`).
-7. **Jangkauan Kiriman:** Banner gambar pelabuhan (`home.portImage` fallback `src/assets/port.jpg`) dengan daftar kota asal (`Jakarta`, `Surabaya`, `Makassar`) menuju `Manokwari` dan jam layanan.
-8. **Banner CTA Bawah:** Ajakan melacak paket dengan tombol ke `/lacak`.
+1. **Hero:** rute Jakarta, Surabaya, Makassar menuju Manokwari, judul tentang pengiriman paket/kendaraan ke Papua, ringkasan layanan, tombol Lacak Paket dan Hubungi Admin, poin kepercayaan, serta statistik pilihan layanan/kota/tujuan.
+2. **Informasi terbaru:** carousel informasi jadwal kapal dan pengiriman.
+3. **Layanan:** kartu untuk empat layanan, rute, ringkasan, harga mulai dari, dan tautan ke bagian tarif.
+4. **Cara kerja:** mengirim paket ke gudang, proses/pemantauan, lalu paket tiba dan siap diambil.
+5. **Keunggulan:** keamanan, transparansi tarif, pelacakan, dan bantuan admin.
+6. **Jangkauan:** kota asal dan tujuan Manokwari.
+7. **CTA pelacakan**, informasi gudang/jam layanan/WhatsApp, dan footer.
 
-### 4.2 Halaman Layanan & Tarif (`/layanan`) — `src/routes/layanan.tsx`
-1. **Header Halaman:** Badge, judul, deskripsi, serta tombol anchor jump ke masing-masing layanan.
-2. **Daftar Kartu Layanan Lengkap:**
-   Setiap layanan menampilkan foto banner opsional (`service.image`), ikon kategori (`hemat`, `pesawat`, `kargo`, `pelni`), nama, rute, badge opsi (`1 Paket`, `Grup Paket`, `Tanpa minimum`, `Barcode per paket`), tagline, **tabel tarif** (bisa 1 atau multi-tabel seperti rute Jakarta vs Surabaya pada Pelni), highlights/keunggulan, catatan tambahan, harga mulai dari, tombol `Tanya layanan ini` (WhatsApp dengan pesan otomatis berisi nama & rute layanan), dan tombol `Lacak paket`.
-3. **Data Layanan Default (`src/lib/services.ts`):**
-   - **Jastip Hemat** (`Surabaya → Manokwari`): Flat Rp 10.000/kg.
-   - **Jastip Pesawat** (`Jakarta → Manokwari`): Bracket berat bertingkat mulai 1–200 gram (Rp 15.800) hingga 10 kg (Rp 770.000).
-   - **Jastip Kargo** (`Jakarta / Surabaya → Manokwari`): Flat Rp 7.000 per M³ / Ton, tanpa minimum, barcode per paket.
-   - **Jastip Pelni** (`Jakarta / Surabaya → Manokwari`): Tarif berjenjang per kg (2 tabel terpisah: Jakarta mulai Rp 20.000–17.000/kg dan Surabaya mulai Rp 18.000–15.500/kg).
-4. **Banner Konsultasi Bawah:** Ajakan konsultasi langsung ke WhatsApp Admin.
+Isi hero, carousel, teks langkah, fitur, kota, gambar, dan CTA bersumber dari CMS. Carousel dapat kosong pada data default repository, meskipun informasi jadwal tampil pada website produksi saat diverifikasi.
 
-### 4.3 Halaman Lacak Paket (`/lacak`) — `src/routes/lacak.tsx`
-*Catatan: Seluruh data dummy/demo resi telah dihapus dari halaman publik (`shipments: []`); pelacakan sepenuhnya memanggil endpoint real-time backend `POST /api/public/track`.*
-1. **Form Pelacakan:**
-   - Tab pemilihan metode pencarian: **Cari Nama** (`searchBy: "name"`) atau **Cari Resi** (`searchBy: "resi"`).
-   - Validasi input wajib diisi + state loading (`Mencari Paket...`) + pesan error informatif jika tidak ditemukan (404) atau layanan tidak tersedia (503).
-2. **Hasil Pencarian Berdasarkan Nama (`NameSearchResults`):**
-   - Menampilkan jumlah total paket yang cocok.
-   - **Filter Status Interaktif:** `Semua Paket`, `Bisa Diambil`, `Sudah Diambil`, `Dalam Perjalanan`.
-   - Daftar kartu hasil per resi.
-3. **Hasil Pencarian Berdasarkan Resi (`ResiSearchResult`):**
-   - Header kartu dengan jenis layanan, nomor resi (monospace), dan `StatusBadge` berwarna:
-     - *Sudah Diambil* (amber)
-     - *Bisa Diambil* (emerald/hijau)
-     - *Dalam Perjalanan* (biru)
-4. **Aturan Privasi & Tampilan Data Paket:**
-   - **Jika Paket Masih Dalam Perjalanan (`arrivedAtDestination === false`):**
-     - Menampilkan lokasi terakhir (`Gudang Jastip / Dalam Perjalanan ke Manokwari`), tanggal paket tiba di gudang asal, jenis layanan, dan notice bahwa berat & ongkir baru tampil setelah paket tiba & diverifikasi di gudang Manokwari.
-     - Data sensitif (`customerName`, `realWeight`, `volumeWeight`, `billableWeight`, `totalShipping`) **disensor/redacted (`null`)** di sisi server.
-   - **Jika Paket Sudah Tiba di Manokwari / Sudah Diambil (`arrivedAtDestination === true`):**
-     - Menampilkan detail lengkap: Nama Konsumen, Jenis Jastip, Berat Real / Berat Volume (`Kg`), Ongkir (`IDR`), serta status pembayaran (`Sudah Dibayar` jika `pickedUp`, selain itu `Belum Dibayar`).
-   - Tersedia tautan `Hubungi Admin` menuju `/kontak`.
+### 3.2 Layanan & Tarif — `/layanan`
 
-### 4.4 Halaman Kontak (`/kontak`) — `src/routes/kontak.tsx`
-1. **Header Halaman:** Badge, judul, dan deskripsi kontak.
-2. **3 Kartu Informasi Utama:**
-   - **Alamat Gudang:** Opsional menampilkan foto fisik gudang (`kontakPage.warehouseImage`), judul kartu, dan alamat lengkap (`Jln. Merpati SP 4 JlR 8 (Depan SMKN 4), Manokwari, Papua Barat`).
-   - **Jam Layanan:** Jadwal operasional dari CMS (`Senin – Sabtu, 08.00 – 20.00 WIT`).
-   - **WhatsApp Admin:** Menampilkan nomor WhatsApp terformat dan tombol CTA chat langsung.
-3. **2 Kotak Informasi Bawah:** Informasi pengelolaan data oleh admin & ajakan cepat melacak resi di `/lacak`.
+Memuat header dan tautan lompat ke setiap layanan, kartu detail layanan, tabel harga, opsi/highlight/catatan, harga mulai dari, tombol konsultasi WhatsApp dengan nama layanan/rute pada pesan, serta tautan pelacakan.
 
----
+Empat layanan yang tampil:
 
-## 5. Fitur & Spesifikasi Dashboard Admin (`/admin`)
+| Layanan        | Rute yang ditampilkan        | Model tarif                                                          |
+| -------------- | ---------------------------- | -------------------------------------------------------------------- |
+| Jastip Hemat   | Surabaya → Manokwari         | Flat per kg                                                          |
+| Jastip Pesawat | Jakarta → Manokwari          | Tingkat berdasarkan berat                                            |
+| Jastip Kargo   | Jakarta/Surabaya → Manokwari | Berdasarkan kubikasi/tonase, tanpa minimum sesuai keterangan halaman |
+| Jastip Pelni   | Jakarta/Surabaya → Manokwari | Tarif bertingkat per kg; tabel Jakarta dan Surabaya terpisah         |
 
-### 5.1 Halaman Login Dashboard (`AdminLoginView`)
-- **Layout:** Full-width dan full-height **split-screen 50:50** (`flex h-screen w-screen overflow-hidden`) tanpa dibungkus floating card.
-  - **Sisi Kiri (Desktop):** Panel visual brand merah gradasi dengan latar `hero.jpg`, logo, highlight fitur Dashboard Admin, dan indikator `.env Session Auth`.
-  - **Sisi Kanan:** Header navigasi kembali ke website utama, indikator koneksi aman, judul **"Login Dashboard"**, serta form input **Email Admin** dan **Kata Sandi** (dengan toggle tampilkan/sembunyikan password).
-- **Autentikasi:** Token disimpan di `localStorage` (`jastip_anggun_auth_token` & `jastip_anggun_auth_user`) dan divalidasi saat mount melalui `GET /api/auth/me`.
+Kartu, angka harga, satuan, tabel dan teks berasal dari data layanan CMS. Nilai `startingFrom` default di kode adalah Rp10.000 (Hemat), Rp15.800 (Pesawat), Rp7.000 (Kargo), dan Rp15.500 (Pelni); konten produksi dapat mengubah nilai maupun baris yang ditampilkan.
 
-### 5.2 Tata Letak & Kontrol Global Dashboard
-- **Header Atas:** Nama `Dashboard Admin`, badge role aktif (`OWNER` / `ADMIN`), badge `Editor Realtime`, indikator status database (`PostgreSQL Aktif` / `Storage Aktif`), indikator `Perubahan belum disimpan`, kontrol Preview/Simpan (pada tab CMS), info email user aktif, tombol **Keluar (Logout)**, dan tautan **Website** (tab baru).
-- **Sidebar Navigasi (12 Tab — 10 untuk `ADMIN`, 12 untuk `OWNER`):**
-  1. `Ringkasan Dashboard` (`overview`)
-  2. `Cari Paket` (`package-search`) — Operasional admin
-  3. `Daftar & Export Paket` (`package-export`) — Operasional admin & PDF
-  4. `Pengaturan Sumber Data` (`data-sources`) — **Khusus OWNER**
-  5. `Riwayat Perubahan` (`audit-logs`) — **Khusus OWNER**
-  6. `Halaman Beranda (/)` (`home`)
-  7. `Halaman Layanan (/layanan)` (`services`)
-  8. `Halaman Lacak (/lacak)` (`lacak`)
-  9. `Halaman Kontak (/kontak)` (`contact`)
-  10. `Galeri & Gambar` (`media`)
-  11. `Header, Footer & Brand` (`global`)
-  12. `Live Preview Penuh` (`preview`)
-- **Live Preview Real-Time:**
-  - Tersedia dalam mode **Split View** (sisi kanan saat mengedit form) maupun **Full Preview**.
-  - **Preview Toolbar:** Pengalih halaman publik (`/`, `/layanan`, `/lacak`, `/kontak`) dan simulasi ukuran perangkat (**Desktop** full width, **Tablet** 768px, **Mobile** 390px) yang langsung merender komponen halaman publik (`HomePageView`, `LayananPageView`, `LacakPageView`, `KontakPageView`) menggunakan `draftData`.
-- **Sistem Penyimpanan Perubahan:**
-  - `FloatingSaveBar` (`src/components/admin/save-bars.tsx`): Bar melayang di bagian bawah layar menampilkan status perubahan, tombol **Batal**, tombol **Simpan Perubahan Sekarang**, serta waktu simpan terakhir (`lastSavedAt`).
-  - `TabSaveFooter`: Panel tombol simpan di bagian bawah setiap tab editor.
-  - **Keyboard Shortcut:** `Ctrl + S` / `Cmd + S` untuk langsung menyimpan ke server.
+### 3.3 Lacak Paket — `/lacak`
 
-### 5.3 Rincian Kemampuan Edit Per Tab
-1. **Ringkasan Dashboard:** Statistik jumlah layanan, jumlah resi CMS, status engine database, serta kartu shortcut menuju semua editor halaman.
-2. **Halaman Beranda (`home`):**
-   - Hero: Badge rute, judul (awalan, highlight emas, akhiran), deskripsi, dan 3 kotak angka & label statistik.
-   - **Galeri Informasi Terbaru (`gallerySlides`):** Tambah (maks 6), edit judul, deskripsi, upload/ganti foto, hapus slide.
-   - Cara Kerja (3 langkah), Keunggulan (4 kartu), Gambar Hero & Gambar Pelabuhan, serta Banner CTA bawah.
-3. **Halaman Layanan & Tarif (`services`):**
-   - Header halaman (badge, judul, deskripsi) & Banner konsultasi bawah.
-   - **Manajemen Layanan:** Tambah layanan baru, pilih layanan, hapus layanan, edit nama, rute, harga mulai dari, satuan, mode tarif, tagline, foto armada (`ImageUploaderControl`), serta **edit baris tabel tarif** (tambah baris harga, edit label/harga, hapus baris).
-4. **Halaman Lacak Paket (`lacak`):**
-   - Edit teks header (badge, judul, deskripsi), teks box disclaimer, judul & pesan kondisi kosong.
-   - Manajemen resi internal CMS (tambah resi baru, edit resi, ubah tahap `diterima` / `perjalanan` / `tiba`, tanggal update, ongkir, berat, dan hapus resi).
-5. **Halaman Kontak (`contact`):**
-   - Edit teks header, judul 3 kartu utama (Gudang, Jam Layanan, WA), 2 kotak informasi bawah, dan foto gudang Manokwari.
-6. **Galeri & Manajemen Gambar (`media` — `MediaCMSPanel`):**
-   - Pusat pengelolaan seluruh aset gambar: Hero Banner, Gambar Pelabuhan, Logo Resmi, Foto Gudang Manokwari, serta foto masing-masing armada layanan.
-   - Komponen `ImageUploaderControl` mendukung:
-     1. **Upload file lokal** (PNG, JPG, WebP, SVG) dengan kompresi otomatis berbasis HTML5 Canvas (`readFileAsCompressedDataUrl` maks 1400×1000 px, kualitas 0.82) menjadi Data URL.
-     2. **Input URL gambar langsung**.
-     3. **Pemilihan dari 8 foto preset logistik** (`PRESET_LOGISTICS_IMAGES` di `src/lib/cms-images.ts`).
-     4. **Reset ke gambar default**.
-7. **Header, Footer & Brand (`global`):**
-   - Nama brand, tagline utama, rute kota, nomor WhatsApp admin, jam layanan, alamat gudang, template pesan WhatsApp otomatis, teks hak cipta footer, dan logo resmi website.
+- Form menyediakan dua metode: **Cari Nama** dan **Cari Resi**. Input wajib dan dikirim ke `POST /api/public/track`.
+- Pencarian nama menampilkan hasil yang cocok dan filter Semua Paket, Bisa Diambil, Sudah Diambil, serta Dalam Perjalanan.
+- Pencarian resi menampilkan satu kartu hasil. Badge/status yang ditampilkan: Dalam Perjalanan, Bisa Diambil, atau Sudah Diambil.
+- Ringkasan dapat menampilkan lokasi terakhir dan tanggal. Untuk paket yang belum tiba/terverifikasi di Manokwari, nama, berat dan ongkir tidak ditampilkan; halaman memberi keterangan bahwa paket masih dalam perjalanan.
+- Untuk paket yang sudah tiba, hasil dapat menampilkan nama, layanan, berat real/volume, ongkir, dan status pembayaran/pengambilan. Tersedia tautan ke Kontak.
+- Input kosong, tidak ditemukan, dan layanan tidak tersedia menghasilkan pesan yang berbeda. Tidak ada daftar paket dummy di halaman publik.
 
-### 5.4 Fitur Operasional Admin & Owner (v1.1)
-1. **Cari Paket (`package-search` — `PackageSearchPanel`):**
-   - Pencarian cepat berdasarkan nomor resi dengan debounce + tombol Enter, menampilkan indikator **Terakhir sinkron** dan status database tracking.
-   - Menampilkan **data lengkap tanpa sensor**: nomor resi, nama pelanggan, jenis layanan, tanggal paket tiba/diterima di gudang, lokasi gudang (`Jakarta` / `Surabaya` / `Manokwari`), status kanonik (`Sudah Diterima di Gudang`, `Dalam Perjalanan`, `Tiba di Manokwari`, `Sudah Diambil`, `Belum Diambil`), berat, nominal ongkir/harga internal, informasi tambahan, dan sumber data.
-   - **Dukungan Resi Ambigu:** Jika satu nomor resi cocok dengan lebih dari satu pelanggan, seluruh kandidat ditampilkan agar admin dapat memverifikasi secara akurat (tidak dibuang diam-diam).
-   - **Rentang Pencarian:** Menghormati jendela pencarian default (3 bulan terakhir) dengan hint di UI dan tombol **"Perluas pencarian ke semua data (sekali ini)"** jika dibutuhkan.
-2. **Daftar & Export Paket (`package-export` — `PackageExportPanel`):**
-   - Filter berdasarkan layanan, rentang tanggal tiba di gudang, lokasi gudang, status paket, dan kata kunci opsional, dengan opsi perluasan riwayat.
-   - Tabel hasil dengan paginasi rapi dan ringkasan jumlah paket.
-   - **Pemilih Kolom PDF + Preferensi:** Checkbox kolom ekspor (`Nama Pelanggan`, `Nomor Resi`, `Tanggal Tiba di Gudang`, `Jenis Layanan`, `Berat Paket`, `Status Paket`, `Lokasi Gudang`, `Informasi Tambahan`), tombol `Pilih Semua` & `Kosongkan`, penyimpanan preferensi otomatis di `localStorage`.
-   - **Proteksi Kolom Internal:** Kolom nominal ongkir/pembayaran berada di bagian terpisah berlabel **"Internal — jangan dibagikan"**, nonaktif secara default, dan memerlukan dialog konfirmasi sebelum dimasukkan ke PDF.
-   - **Spesifikasi PDF (`src/lib/pdf-export.ts`):** Kertas A4, judul besar **JASTIP ANGGUN JAYA** + logo CMS (jika berupa URL/data URI aman), metadata layanan & periode tanggal, nomor urut otomatis, header berulang di setiap halaman, zebra row, total paket, tanggal & jam cetak zona **WIT (`Asia/Jayapura`)**, orientasi otomatis (`Portrait` untuk `<= 5` kolom, `Landscape` untuk `>= 6` kolom, dapat di-override manual), footer `Halaman X dari Y`, serta nama file otomatis (mis. `Jastip-Pelni_2026-11-05_sd_2026-11-06.pdf`). Setiap ekspor PDF dicatat ke `audit_logs`.
-3. **Pengaturan Sumber Data (`data-sources` — Khusus `OWNER`, `DataSourcesPanel`):**
-   - **Pengaturan Global:** Tanggal Mulai Sinkronisasi global (`syncStartDate`, default `2026-09-01` untuk melewati paket lama sebelum September 2026), Rentang Pencarian (`searchWindowMonths`, default `3` bulan), dan saklar `applySearchWindowToPublic` (default nonaktif agar perilaku publik tidak berubah kecuali diaktifkan Owner).
-   - **CRUD Sumber Data Mandiri:** Tambah, ubah, aktif/nonaktifkan, dan arsipkan (soft-delete) sumber data untuk layanan spesifik (`Google Sheets CSV Publik`, `Google Sheets API v4`, `Google Apps Script`, `Google Drive Link`) lengkap dengan ID/URL, GID/Tab, **Column Mapping** dinamis ke `NormalizedPackage`, serta token/credential opsional per sumber (disimpan terenkripsi AES-256-GCM dan selalu dimasker di respons API).
-   - **Tes Koneksi & Sinkronisasi:** Memvalidasi URL (proteksi SSRF domain Google), memeriksa keberadaan kolom wajib, menampilkan contoh baris, dan menarik data ke `package_cache` dengan ringkasan (dibaca, valid, dilewati sebelum tanggal mulai, error) serta waktu sinkron terakhir.
-4. **Riwayat Perubahan (`audit-logs` — Khusus `OWNER`, `AuditLogsPanel`):**
-   - Menampilkan catatan audit immutable untuk login, perubahan pengaturan, CRUD sumber data, tes koneksi, sinkronisasi data, dan ekspor PDF lengkap dengan aktor, role, target, payload sebelum/sesudah yang dimasker, serta IP.
+Pencarian nama bersifat _exact match_ tanpa membedakan kapitalisasi. Pencarian resi juga menormalisasi kapitalisasi. Resi yang ambigu antar konsumen tidak dipublikasikan sebagai satu hasil.
 
----
+### 3.4 Kontak — `/kontak`
 
-## 6. Spesifikasi API Backend (`src/server/api.ts`)
+Memuat header, kartu alamat gudang, jam layanan dan WhatsApp admin, dua panel informasi tentang pengelolaan data dan pelacakan, serta tautan untuk melacak. Nilai default yang tertera di kode adalah alamat **Jln. Merpati SP 4 JlR 8 (Depan SMKN 4), Manokwari, Papua Barat** dan jam **Senin–Sabtu, 08.00–20.00 WIT**; semua konten dapat diedit lewat CMS.
 
-Seluruh endpoint tersedia melalui Express (`app`) maupun SSR fetch handler (`handleFetchApi`), dengan limit payload JSON `10mb`.
+### 3.5 SEO dan tampilan
 
-| Method & Endpoint | Autentikasi | Fungsi |
-| :--- | :--- | :--- |
-| `GET /api/health` | Publik | Mengecek kesiapan sistem (`ready`, `trackingDatabaseConnected`, `adminAuthConfigured`, `database` engine status). Mengembalikan HTTP `200` (atau `503` jika `?strict=1` dan DB CMS tidak aktif). |
-| `POST /api/public/track` | Publik | Body `{ searchBy: "name" \| "resi", name?: string, resi?: string }`. Menggunakan `package-service.ts` terpadu sambil tetap menyensor data sensitif saat paket in-transit. |
-| `POST /api/auth/login` | Publik | Memverifikasi `email` & `password` terhadap akun `.env` (`OWNER` + `ADMIN_USERS`) dan tabel `admin_users` (`scrypt`). Mengembalikan token HMAC-SHA256 berisi `role` berlaku 8 jam. |
-| `GET /api/auth/me` | Bearer Token | Memvalidasi token dan mengembalikan `{ email, role }`. |
-| `POST /api/auth/logout` | Publik | Endpoint konfirmasi logout (`{ success: true }`). |
-| `GET /api/cms` | Publik / Admin | Mengambil seluruh konten CMS. Jika bukan admin terautentikasi, field `shipments` dikembalikan sebagai array kosong `[]`. |
-| `PUT /api/cms` | Admin (`requireAdmin`) | Menyimpan seluruh objek `AppCMSData` ke PostgreSQL (`cms_content`) dan fallback `data/cms-data.json`. |
-| `POST /api/cms/reset` | Admin (`requireAdmin`) | Mereset konten CMS kembali ke `DEFAULT_CMS_DATA`. |
-| `GET /api/shipments` | Admin (`requireAdmin`) | Mengambil daftar `shipments` dari penyimpanan CMS. |
-| `POST /api/shipments` | Admin (`requireAdmin`) | Menambah atau memperbarui data shipment berdasarkan nomor `resi`. |
-| `PUT /api/shipments/:resi` | Admin (`requireAdmin`) | Memperbarui data shipment tertentu berdasarkan parameter `:resi`. |
-| `DELETE /api/shipments/:resi` | Admin (`requireAdmin`) | Menghapus shipment tertentu berdasarkan parameter `:resi`. |
-| `GET /api/admin/packages/search` | Admin (`requireAdmin`) | Mencari paket by `?resi=...` (unredacted, mendukung resi ambigu, menghormati `searchWindowMonths` kecuali `includeAllHistory=1`). |
-| `GET /api/admin/packages` | Admin (`requireAdmin`) | Memfilter paket berdasarkan layanan, rentang tanggal tiba, gudang, status, dan halaman untuk tabel & PDF. |
-| `POST /api/admin/packages/export-log` | Admin (`requireAdmin`) | Mencatat aktivitas ekspor PDF (filter, kolom, jumlah baris) ke tabel `audit_logs`. |
-| `GET /api/admin/settings` | Owner (`requireOwner`) | Mengambil `syncStartDate`, `searchWindowMonths`, `applySearchWindowToPublic`, dan daftar user admin/role. |
-| `PUT /api/admin/settings` | Owner (`requireOwner`) | Memperbarui pengaturan global sinkronisasi & rentang pencarian + mencatat audit log. |
-| `GET /api/admin/data-sources` | Owner (`requireOwner`) | Mengambil seluruh sumber data (dengan token/credential ter-masking) termasuk yang diarsipkan (`?includeArchived=1`). |
-| `POST /api/admin/data-sources` | Owner (`requireOwner`) | Membuat konfigurasi sumber data baru (validasi `zod` + validasi URL Google anti-SSRF + enkripsi token). |
-| `PUT /api/admin/data-sources/:id` | Owner (`requireOwner`) | Mengubah konfigurasi/link/mapping kolom atau status aktif sumber data tanpa ubah kode. |
-| `DELETE /api/admin/data-sources/:id` | Owner (`requireOwner`) | Mengarsipkan sumber data (*soft-delete*). |
-| `POST /api/admin/data-sources/:id/test` | Owner (`requireOwner`) | Menjalankan **Tes Koneksi** sumber data (rate-limited, cek header/kolom wajib & contoh baris). |
-| `POST /api/admin/data-sources/:id/sync` | Owner (`requireOwner`) | Menarik data dari sumber ke `package_cache` dengan filter `syncStartDate`, menghasilkan ringkasan sinkronisasi. |
-| `GET /api/admin/audit-logs` | Owner (`requireOwner`) | Mengambil riwayat perubahan (`audit_logs`) terbaru. |
+Halaman publik menetapkan metadata halaman, canonical URL, Open Graph/Twitter metadata; Beranda dan Layanan juga menghasilkan structured data schema.org. Aset logo, hero, pelabuhan, foto layanan, dan foto gudang dapat diatur di CMS.
 
----
+## 4. Dashboard admin — `/admin`
 
-## 7. Skema Database & Logika Pelacakan (`src/server/db.ts` & `db-push.ts`)
+Tanpa sesi valid, route menampilkan form login dengan email, kata sandi, tombol untuk menampilkan/menyembunyikan kata sandi, tautan kembali ke website, dan indikator koneksi aman. Setelah login, dashboard memiliki sidebar, indikator status PostgreSQL/storage, status perubahan, tombol simpan/keluar dan tautan website.
 
-### 7.1 Database CMS & Operasional (`DATABASE_URL`)
-Dijalankan dan disinkronkan melalui `npm run db:push` (`src/server/db-push.ts`, memanggil `ensureOpsSchema`):
-1. **Tabel `cms_content`:** `id VARCHAR(64) PRIMARY KEY` (`'main'`), `data JSONB NOT NULL`, `updated_at TIMESTAMP`.
-2. **Tabel `shipments`:** `resi VARCHAR(64) PRIMARY KEY`, `name`, `service`, `route`, `weight`, `price`, `status`, `stage`, `updated`, `timeline JSONB`.
-3. **Tabel `app_settings`:** Pengaturan global operasional (`sync_start_date`, `search_window_months`, `apply_search_window_to_public`, `updated_at`, `updated_by`).
-4. **Tabel `data_sources`:** Konfigurasi sumber data mandiri (`id`, `name`, `service_type`, `warehouse_location`, `source_type`, `url_or_id`, `sheet_gid`, `column_mapping JSONB`, `sync_start_date`, `notes`, `is_active`, `is_archived`, `encrypted_token`, `token_hint`, statistik sinkronisasi terakhir).
-5. **Tabel `package_cache`:** Salinan paket ternormalisasi (`NormalizedPackage`) hasil sinkronisasi dari sumber data eksternal (`cache_key`, `source_id`, `resi`, `customer_name`, `service_type`, `warehouse_location`, `warehouse_arrival_date`, `status`, `weight`, `price`, `notes`, `source_name`, `synced_at`). **Menjaga sumber asli dan tabel `packages` tetap read-only.**
-6. **Tabel `audit_logs`:** Catatan audit (`id`, `created_at`, `actor_email`, `actor_role`, `action`, `target`, `before_json`, `after_json`, `ip_address`).
-7. **Tabel `admin_users`:** Opsional akun tambahan dengan `password_hash` berbasis `scrypt` dan `role` (`OWNER` / `ADMIN`).
+### 4.1 Tab dashboard
 
-*Catatan:* Jika koneksi PostgreSQL gagal/tidak aktif, aplikasi otomatis membaca dan menulis ke `data/cms-data.json` dan `data/ops-store.json`.
+Dashboard memiliki 12 tab; dua tab Owner-only:
 
-### 7.2 Database Pelacakan Publik (`TRACKING_DATABASE_URL`)
-- Mengakses tabel `packages` dalam mode transaksi read-only (`default_transaction_read_only=on`).
-- Menggunakan konversi `to_jsonb(packages)` agar tahan terhadap variasi penamaan kolom (misal: `customer_name` / `nama_konsumen` / `nama_pelanggan` / `nama`; `resi_number` / `barcode_number` / `no_resi` / `awb`; `total_ongkir` / `total_shipping` / `ongkir`, dll.).
-- **Aturan Pencarian & Agregasi:**
-  - Pencarian nama bersifat **exact match** case-insensitive (`LOWER(BTRIM(...)) = LOWER(BTRIM($1))`, tanpa `ILIKE`).
-  - Baris paket dikelompokkan berdasarkan `(resi_key, customer_key)`.
-  - Jika suatu resi ditemukan di lebih dari 1 pelanggan berbeda (ambigu), hasil resi tunggal ditolak (`null`).
-  - Status `pickedUp` aktif jika status pengambilan/pembayaran bernilai `SUDAH_DIAMBIL`, `SUDAH_DIBAYAR`, `SUDAH_DI_BAYAR`, `LUNAS`, atau `PAID`.
-  - Status `arrivedAtDestination` aktif jika `status_verifikasi` / kedatangan bernilai `SUDAH_DIVERIFIKASI` atau `TIBA_DI_MANOKWARI`, atau jika `pickedUp` sudah bernilai true.
+1. Ringkasan.
+2. Cari Paket.
+3. Daftar & Export Paket.
+4. Pengaturan Sumber Data — Owner.
+5. Riwayat Perubahan — Owner.
+6. Halaman Beranda.
+7. Halaman Layanan.
+8. Halaman Lacak.
+9. Halaman Kontak.
+10. Galeri & Gambar.
+11. Header, Footer & Brand.
+12. Live Preview Penuh.
 
-### 7.3 Integrasi Google Sheets / Apps Script (`src/server/google-sheets.ts`)
-Digunakan sebagai sumber pelacakan **paket yang sedang dalam perjalanan (in-transit)** apabila nomor resi atau nama belum tercatat di database Manokwari (`JASTIPNEW`):
-- Mendukung 3 mode konfigurasi:
-  1. **Google Apps Script Web App** (`GOOGLE_APPS_SCRIPT_URL` + `GOOGLE_APPS_SCRIPT_TOKEN`) — mendukung pencarian berdasarkan resi maupun nama konsumen exact-match lintas beberapa spreadsheet (`scripts/google-apps-script.gs`).
-  2. **Google Sheets API v4 Private Sheet** (`GOOGLE_SERVICE_ACCOUNT_EMAIL` + `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY`) — autentikasi JWT RS256 OAuth2 read-only.
-  3. **Public Google Sheet CSV Export** (`GOOGLE_SHEETS_ID` + `GOOGLE_SHEETS_GID`).
-- Hasil dari Google Sheets di-cache di memori selama 30 detik (`SHEET_CACHE_TTL_MS = 30_000`) dan selalu dikembalikan dengan status `"Dalam Perjalanan"` serta data berat/ongkir disembunyikan (`null`).
+Editor konten menyediakan draft, simpan/batal dan shortcut `Ctrl+S`/`Cmd+S`. Live Preview merender halaman publik dari draft serta menyediakan pilihan halaman dan ukuran Desktop/Tablet/HP. Penyimpanan konten dilakukan melalui API CMS; dashboard juga menggunakan local storage untuk cache/fallback sisi browser.
 
----
+### 4.2 Pengelolaan CMS
 
-## 8. Keamanan, RBAC & Autentikasi
+- **Beranda:** teks hero dan statistik, galeri, langkah, keunggulan, gambar, CTA, dan kota jangkauan.
+- **Layanan:** teks halaman, konfigurasi layanan, rute, tarif, pilihan, highlight, catatan, gambar dan tabel harga.
+- **Lacak/Kontak:** teks halaman, label, informasi dan gambar yang didukung oleh tipe CMS.
+- **Galeri & Gambar:** mengatur gambar hero, pelabuhan, logo, gudang, dan layanan; kontrol gambar mendukung file lokal, URL, preset, dan reset.
+- **Brand global:** nama, tagline, kota/rute, alamat, nomor/pesan WhatsApp, jam layanan, copyright, logo/favicon.
+- **Data shipment CMS lama:** dashboard dapat mengelola entri `shipments` melalui API tersendiri. Data ini berbeda dari sumber pelacakan paket operasional; halaman publik `/lacak` tidak membaca array CMS tersebut.
 
-- **Multi-Role RBAC (`OWNER` vs `ADMIN`):**
-  - Akun utama `.env` (`ADMIN_EMAIL` / `ADMIN_PASSWORD`) otomatis menjadi `OWNER`.
-  - Akun tambahan `ADMIN` dapat didaftarkan melalui `ADMIN_USERS` di `.env` (`email:password:ROLE` atau hash `scrypt:...`) maupun tabel `admin_users`.
-  - Token sesi HMAC-SHA256 (`SESSION_SECRET` min 32 karakter, masa berlaku 8 jam) menyertakan payload `role` dan diverifikasi dengan `timingSafeEqual`.
-  - Middleware `requireAdmin` mengizinkan `ADMIN` & `OWNER`; middleware `requireOwner` secara tegas menolak `ADMIN` dengan HTTP `403 Forbidden` di sisi server.
-- **Keamanan Sumber Data & Operasional:**
-  - **Validasi URL Anti-SSRF (`validateGoogleDataSourceUrl`):** Hanya mengizinkan protokol `https://` pada domain resmi Google (`docs.google.com`, `sheets.googleapis.com`, `script.google.com`, `script.googleusercontent.com`, `drive.google.com`); menolak `localhost`, `127.0.0.1`, IP privat (`10.x`, `172.16-31.x`, `192.168.x`), serta metadata cloud.
-  - **Enkripsi & Masking Token:** Credential/token per sumber dienkripsi memakai AES-256-GCM (`DATA_SOURCE_ENCRYPTION_KEY` atau derivasi `SESSION_SECRET`) dan tidak pernah dikembalikan dalam bentuk plaintext ke klien maupun audit log.
-  - **Rate Limiting & Validasi Input:** Endpoint tes koneksi & sinkronisasi dibatasi frekuensinya per user; seluruh body request divalidasi dengan `zod`.
-  - **Perlindungan Data Publik & Read-Only DB:** Data sensitif paket tetap disensor untuk paket in-transit pada tracking publik; database pelacakan publik dipisahkan dan berjalan strictly `default_transaction_read_only=on` dengan parameterized queries (`$1`).
+Model CMS (`AppCMSData`) mencakup `site`, `home`, `layananPage`, `lacakPage`, `kontakPage`, `services`, dan `shipments`.
 
----
+### 4.3 Operasional paket dan ekspor
 
-## 9. Konfigurasi Environment, Scripts & Deployment
+- **Cari Paket:** mencari resi di data pelacakan operasional, menampilkan data administratif tanpa penyensoran publik dan dapat memperlihatkan beberapa kandidat bila resi cocok ke beberapa pelanggan. Pencarian mengikuti jendela tanggal kecuali pengguna meminta seluruh riwayat.
+- **Daftar & Export Paket:** filter layanan, tanggal kedatangan, lokasi gudang, status dan kata kunci; hasil dapat dipaginasi dan diekspor sebagai PDF.
+- Ekspor menyediakan kolom pelanggan, resi, tanggal, layanan, berat, status, lokasi dan catatan. Nilai ongkir/harga ditandai internal dan membutuhkan konfirmasi sebelum disertakan. Preferensi kolom disimpan lokal di browser.
+- File PDF dibuat di sisi klien menggunakan jsPDF/autotable. Catatan aktivitas ekspor dikirim ke endpoint audit ekspor.
+- **Sumber Data (Owner):** mengelola sumber, mapping kolom, pengaturan sinkronisasi dan pencarian, melakukan tes koneksi serta sinkronisasi ke cache. Untuk Sheet ekspedisi pilih tipe `google_sheets_csv` dan GID tab, isi layanan/lokasi secara eksplisit di sumber, serta jangan memetakan kolom layanan dari Sheet. Setel jendela pencarian 2 bulan dan aktifkan penerapan ke publik.
+- **Riwayat Perubahan (Owner):** melihat log tindakan admin/Owner dan informasi aktor, target, waktu serta perubahan yang telah disanitasi.
 
-### 9.1 Variabel Environment (`.env` & `.env.example`)
-| Variabel | Kegunaan |
-| :--- | :--- |
-| `DATABASE_URL` | URL koneksi PostgreSQL untuk database CMS & operasional. |
-| `TRACKING_DATABASE_URL` | URL koneksi PostgreSQL read-only untuk database paket (`packages`). |
-| `ADMIN_EMAIL` | Email login `OWNER` utama Dashboard Admin. |
-| `ADMIN_PASSWORD` | Kata sandi login `OWNER` (minimal 10 karakter). |
-| `ADMIN_USERS` | *(Opsional)* Daftar akun staf tambahan dipisah `;` dengan format `email:passwordOrScryptHash:ADMIN`. |
-| `SESSION_SECRET` | Secret key HMAC-SHA256 untuk penandatanganan token sesi (minimal 32 karakter). |
-| `DATA_SOURCE_ENCRYPTION_KEY` | *(Opsional)* Kunci enkripsi AES-256-GCM untuk token per sumber data (fallback derivasi `SESSION_SECRET`). |
-| `GOOGLE_SHEETS_ID` / `GOOGLE_SHEETS_GID` | *(Opsional)* ID & GID tab Google Sheets sumber resi asal bawaan `.env`. |
-| `GOOGLE_SERVICE_ACCOUNT_EMAIL` / `_PRIVATE_KEY` | *(Opsional)* Kredensial Service Account untuk membaca Google Sheet privat. |
-| `GOOGLE_APPS_SCRIPT_URL` / `_TOKEN` | *(Opsional)* Endpoint Apps Script Web App dan token otorisasi pelacakan. |
+## 5. Arsitektur aplikasi dan aliran data
 
-### 9.2 NPM Scripts (`package.json`)
-- `npm run dev` — Menjalankan dev server Vite (`--host 0.0.0.0 --port 3001`).
-- `npm run build` — Build produksi aplikasi web/SSR.
-- `npm run build:node` — Build produksi dengan konfigurasi Node (`vite.node.config.ts`).
-- `npm run start` — Menjalankan server produksi melalui `node scripts/start-server.mjs` (`.output/server/index.mjs`, default host `0.0.0.0`, port `3001`).
-- `npm run db:push` — Membuat tabel `cms_content` & `shipments` di PostgreSQL dan melakukan seeding awal CMS.
-- `npm run test` — Menjalankan seluruh unit/integration test dengan Vitest.
-- `npm run lint` — Pemeriksaan kode dengan ESLint.
-- `npm run format` — Pemformatan kode dengan Prettier.
+- **Frontend/SSR:** React 19, TanStack Start dan TanStack Router; route berbasis file berada di `src/routes/`. TanStack React Query tersedia sebagai dependency. UI memakai Tailwind CSS v4, Radix UI, lucide-react, Sonner dan Plus Jakarta Sans.
+- **Server:** Node.js, TanStack Start/Nitro; `src/server.ts` meneruskan permintaan `/api/*` ke `handleFetchApi` di `src/server/api.ts`. API juga mendefinisikan route Express. Payload JSON Express dibatasi 10 MB.
+- **Konten publik:** CMS dibaca server untuk render awal, kemudian dapat disegarkan melalui `GET /api/cms`. Array shipment disembunyikan untuk permintaan tanpa autentikasi.
+- **CMS:** disimpan sebagai satu objek JSONB dengan ID `main` di tabel `cms_content`, serta fallback `data/cms-data.json`.
+- **Operasional:** settings, sumber data, paket hasil sinkronisasi, dan audit disimpan di PostgreSQL ketika tersedia; fallback lokalnya `data/ops-store.json`.
+- **Pelacakan produksi:** layer `package-service.ts` menormalisasi dan menggabungkan data dari tabel `packages` pada koneksi tracking, `package_cache` hasil sinkronisasi sumber, dan integrasi Google Sheets lama untuk paket yang belum muncul di data tujuan. Ketersediaan tiap sumber tergantung konfigurasi server dan konektivitas.
+- **Database resi utama:** `TRACKING_DATABASE_URL` dibuat dengan mode transaksi read-only dan pool maksimum lima koneksi. Aplikasi tidak melakukan penulisan ke database ini.
+- **CMS `shipments` vs tabel SQL `shipments`:** endpoint `/api/shipments` membaca/menulis properti `shipments` di objek `cms_content`, bukan tabel SQL `shipments`. Tabel SQL tersebut dibuat dan di-seed oleh `db-push.ts` untuk kompatibilitas/legacy, bukan sumber data yang dipakai endpoint tersebut.
 
-### 9.3 Konfigurasi Produksi (`ecosystem.config.cjs` & `public/`)
-- **PM2 (`ecosystem.config.cjs`):** Menjalankan aplikasi `company` dari `.output/server/index.mjs` pada `127.0.0.1:3001` dengan `NODE_ENV=production`.
-- **Aset & SEO Statis (`public/`):** `logo.png`, `robots.txt`, `sitemap.xml`, dan file verifikasi Google Search Console `google4dfae9546e319b9f.html`.
+### 5.1 Normalisasi dan privasi pelacakan
 
----
+- Query tracking PostgreSQL menoleransi variasi nama kolom Indonesia/Inggris melalui pembacaan JSON row. Pencarian database nama menggunakan kecocokan tepat tanpa membedakan huruf besar/kecil.
+- Baris dikelompokkan untuk menghasilkan ringkasan per resi/konsumen. Status tiba/pengambilan dihitung dari nilai status sumber; paket yang sudah diambil juga dianggap tiba.
+- Pencarian resi publik menolak hasil yang ambigu. Nilai personal/berat/ongkir disensor saat paket belum dinyatakan tiba di tujuan.
+- Data dari sumber Sheet untuk perjalanan hanya mengembalikan resi dan status Dalam Perjalanan; detail pelanggan dan biaya tidak diisi.
+- Sinkronisasi Sheet memakai batas tanggal efektif terbaru antara tanggal mulai global/per-sumber dan cutoff jendela pencarian (default 2 bulan). Baris tanpa tanggal tetap dipertahankan; baris sebelum batas tanggal dihitung sebagai dilewati. Placeholder resi `PRIBADI`, `GOJEK`, `RESI TIDAK JELAS`, `TIDAK JELAS`, dan `-` dilewati.
+- Jendela pencarian publik hanya membatasi paket yang sudah diambil. Paket yang belum diambil selalu dapat dilacak meski lebih lama dari 2 bulan; paket yang sudah diambil tetap mengikuti jendela. Admin juga mempertahankan semua paket belum diambil, kecuali `includeAllHistory` meminta seluruh riwayat.
+- Sync CSV Sheet menetapkan status **Dalam Perjalanan**, memakai layanan eksplisit dari pengaturan sumber, dan tidak mengubah satuan berat. Bila resi yang sama ada di database tracking, data database tetap menjadi sumber utama. Detail nama/berat/ongkir paket yang belum tiba tetap disensor.
+- Sinkronisasi otomatis berjalan setiap 30 menit secara default; `SYNC_INTERVAL_MINUTES=0` menonaktifkannya. Penjadwal hanya satu per proses. Untuk lebih dari satu instance server, setel `SYNC_INTERVAL_MINUTES=0` di semua instance dan gunakan cron eksternal yang memanggil endpoint sinkronisasi Owner.
 
-## 10. Pengujian Otomatis (`src/test/`)
+## 6. API
 
-Terdapat 5 suite pengujian otomatis berbasis Vitest:
-1. `src/test/app-routing.test.tsx`: Memastikan route root `/` cocok dengan tree TanStack Router dan tidak fallback ke not found.
-2. `src/test/cms-context.test.tsx`: Memastikan data CMS yang di-render dari server (`initialData`) diprioritaskan dibanding cache lama di `localStorage`.
-3. `src/test/public-tracking.test.ts`: Menguji logika resolusi rute layanan, pencarian paket by nama & resi, redaksi data saat *in-transit*, penandaan otomatis tiba jika sudah diambil, penolakan resi ambigu lintas konsumen, serta fallback pencarian ke Google Sheets.
-4. `src/test/google-sheets.test.ts`: Menguji parsing CSV (termasuk BOM, sel multiline, multi-header), autentikasi JWT RS256 Service Account, serta lookup resi dan nama konsumen via Google Apps Script.
-5. `src/test/operational-features.test.ts`: Menguji normalisasi `NormalizedPackage`, aturan `syncStartDate` (skip data sebelum September 2026), jendela `searchWindowMonths`, dukungan kandidat resi ambigu di pencarian admin, penolakan `403` untuk `ADMIN` pada endpoint `OWNER`, validasi URL anti-SSRF, masking token rahasia pada audit log, pengecualian default kolom internal PDF, dan penentuan orientasi A4 otomatis.
+Semua endpoint memakai JSON. Token dashboard dikirim sebagai `Authorization: Bearer <token>`. `ADMIN` dan `OWNER` memakai endpoint bertanda Admin; hanya `OWNER` yang dapat memakai endpoint Owner. Endpoint yang tidak disebut di sini bukan bagian API aplikasi yang ditemukan.
 
----
+| Method dan path                                  | Akses          | Tujuan dan catatan                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/health`                                | Publik         | Mengembalikan `status`, `ready`, `timestamp`, status database CMS, `trackingDatabaseConnected`, dan `adminAuthConfigured`. HTTP 200 secara default; `?strict=1`/`true` menghasilkan 503 jika belum siap. `ready` bergantung pada koneksi tracking dan konfigurasi autentikasi admin. |
+| `POST /api/public/track`                         | Publik         | Body `{ "searchBy": "name" \| "resi", "name"?: string, "resi"?: string }`. Sukses `{ success, data }`; input invalid 400, hasil kosong 404, sumber tidak tersedia 503. Nama dibatasi 255 karakter dan resi 64 karakter.                                                              |
+| `POST /api/auth/login`                           | Publik         | Body email/password. Mengembalikan `{ success, token, user }` atau error; token sesi berlaku 8 jam.                                                                                                                                                                                  |
+| `GET /api/auth/me`                               | Bearer         | Memvalidasi sesi dan mengembalikan `{ authenticated, user }`; sesi invalid/expired 401.                                                                                                                                                                                              |
+| `POST /api/auth/logout`                          | Publik         | Mengembalikan konfirmasi sukses. Token bersifat stateless dan tidak dicabut server; klien menghapus token lokal.                                                                                                                                                                     |
+| `GET /api/cms`                                   | Publik / Admin | Mengembalikan `{ success, data }`; `shipments` kosong untuk pemanggil tanpa sesi valid.                                                                                                                                                                                              |
+| `PUT /api/cms`                                   | Admin          | Menyimpan objek CMS.                                                                                                                                                                                                                                                                 |
+| `POST /api/cms/reset`                            | Admin          | Mengganti CMS dengan `DEFAULT_CMS_DATA`.                                                                                                                                                                                                                                             |
+| `GET /api/shipments`                             | Admin          | Mengambil properti shipment CMS.                                                                                                                                                                                                                                                     |
+| `POST /api/shipments`                            | Admin          | Menambah atau mengganti shipment berdasarkan resi; resi dan nama wajib.                                                                                                                                                                                                              |
+| `PUT /api/shipments/:resi`                       | Admin          | Memperbarui shipment CMS; 404 bila tidak ditemukan.                                                                                                                                                                                                                                  |
+| `DELETE /api/shipments/:resi`                    | Admin          | Menghapus shipment CMS.                                                                                                                                                                                                                                                              |
+| `GET /api/admin/packages/search?resi=...`        | Admin          | Pencarian operasional berdasarkan resi; `includeAllHistory=1` meminta riwayat penuh. Error koneksi tracking dikembalikan sebagai 503.                                                                                                                                                |
+| `GET /api/admin/packages`                        | Admin          | Filter `service`, `from`, `to`, `warehouse`, `status`, `search`; parameter `page`, `pageSize` untuk paginasi, `all=1` untuk hasil tanpa paginasi, dan `includeAllHistory=1` untuk mengabaikan jendela pencarian.                                                                     |
+| `POST /api/admin/packages/export-log`            | Admin          | Mencatat metadata ekspor seperti filter, kolom, jumlah baris, orientasi dan apakah kolom internal disertakan.                                                                                                                                                                        |
+| `GET /api/admin/settings`                        | Owner          | Membaca tanggal mulai sinkronisasi, jendela pencarian, flag penerapan jendela ke publik, serta metadata perubahan.                                                                                                                                                                   |
+| `PUT /api/admin/settings`                        | Owner          | Mengubah pengaturan operasional; tanggal harus `YYYY-MM-DD`, jendela 1–120 bulan.                                                                                                                                                                                                    |
+| `GET /api/admin/data-sources?includeArchived=1`  | Owner          | Daftar konfigurasi sumber data; token tidak dikembalikan sebagai plaintext.                                                                                                                                                                                                          |
+| `POST /api/admin/data-sources`                   | Owner          | Membuat sumber data dan mapping kolom.                                                                                                                                                                                                                                               |
+| `PUT /api/admin/data-sources/:id`                | Owner          | Memperbarui konfigurasi sumber data.                                                                                                                                                                                                                                                 |
+| `DELETE /api/admin/data-sources/:id`             | Owner          | Mengarsipkan (soft-delete) sumber data.                                                                                                                                                                                                                                              |
+| `POST /api/admin/data-sources/:id/test`          | Owner          | Menguji sumber dan format/mapping-nya.                                                                                                                                                                                                                                               |
+| `POST /api/admin/data-sources/:id/sync`          | Owner          | Menarik data ke `package_cache` dan menyimpan ringkasan sinkronisasi.                                                                                                                                                                                                                |
+| `GET /api/admin/audit-logs?limit=...&action=...` | Owner          | Mengambil log (limit default 100, maksimum 500) dengan filter action opsional.                                                                                                                                                                                                       |
 
-## 11. Struktur Direktori Utama
+## 7. Database dan penyimpanan
+
+`npm run db:push` membutuhkan `DATABASE_URL`, membuat tabel yang belum ada dan mengisi CMS default jika belum tersedia. **Jangan arahkan `DATABASE_URL` ke database pelacakan read-only.**
+
+| Tabel           | Kolom/data utama                                                                                                                 | Penggunaan                                                                                     |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `cms_content`   | `id` (record utama `main`), `data JSONB`, `updated_at`                                                                           | Objek CMS penuh, termasuk daftar shipment CMS.                                                 |
+| `shipments`     | `resi`, `name`, `service`, `route`, `weight`, `price`, `status`, `stage`, `updated`, `timeline JSONB`                            | Tabel legacy yang dibuat/di-seed oleh script DB; endpoint saat ini tidak menggunakannya.       |
+| `app_settings`  | tanggal mulai sync, bulan jendela pencarian, flag publik, sync terakhir, pembaruan oleh/waktu                                    | Pengaturan operasional satu record `main`.                                                     |
+| `data_sources`  | nama, layanan/lokasi, tipe dan URL sumber, spreadsheet/GID, mapping JSONB, token terenkripsi, status aktif/arsip, ringkasan sync | Konfigurasi impor eksternal.                                                                   |
+| `package_cache` | ID, resi, nama, layanan/rute, gudang/tanggal, status, berat/harga/catatan, sumber, waktu sync                                    | Data ternormalisasi hasil sinkronisasi. Memiliki indeks untuk resi, nama, tanggal dan layanan. |
+| `audit_logs`    | waktu, email/role aktor, action/target, nilai sebelum/sesudah JSONB, IP                                                          | Riwayat tindakan administrasi/ekspor.                                                          |
+| `admin_users`   | email, nama, role, `password_hash`, `is_active`, waktu dibuat                                                                    | Akun admin tambahan yang dapat dipakai autentikasi.                                            |
+
+Jika PostgreSQL CMS/operasional tidak tersedia, server menggunakan fallback lokal: `data/cms-data.json` dan `data/ops-store.json` (serta state dalam memori). Fallback tersebut hanya tersedia di filesystem instance aplikasi dan tidak menggantikan database tracking eksternal.
+
+Database pelacakan terpisah diakses sebagai tabel sumber `packages`. Skema tabelnya berada di luar repository; query memakai alias sejumlah nama kolom yang dikenal dan tidak membuat/mengubah tabel tersebut.
+
+## 8. Integrasi sumber data
+
+### 8.1 Sumber data operasional yang dikonfigurasi Owner
+
+Tipe yang diterima: `google_sheets_csv`, `google_sheets_api`, `apps_script`, dan `google_drive`. Untuk sumber ekspedisi di bawah, gunakan `google_sheets_csv` dengan GID tab masing-masing. Jangan gunakan `google_drive` untuk file `.xlsx`, karena file mentah diproses sebagai CSV. Owner mengatur URL/ID, spreadsheet/GID, layanan dan lokasi gudang, mapping kolom, catatan, token opsional, status aktif dan tanggal mulai sinkronisasi. Nama layanan diisi eksplisit per sumber agar sama dengan nama di database tracking; kolom layanan Sheet (termasuk typo) tidak digunakan.
+
+| Sumber | Tab | Lokasi gudang | Layanan | Mapping kolom |
+| ------ | --- | ------------- | ------- | ------------- |
+| Manokwari/Pelni | `JASTIP ANGGUN` | Manokwari | `Jastip Pelni` | Tanggal masuk ← `Tgl Masuk`; nama pelanggan ← `Penerima`; resi ← `No Resi`; berat ← `Berat Barang` |
+| Surabaya/Pelni | `ANGGUN` | Surabaya | `Jastip Pelni` | Tanggal masuk ← `Tanggal Masuk`; nama pelanggan ← `Nama Konsumen`; resi ← `No Resi`; berat ← `Berat (gram)` |
+| Surabaya/Hemat | `AGJT` | Surabaya | `Jastip Hemat` | Tanggal masuk ← `Tanggal Masuk`; nama pelanggan ← `Nama Konsumen`; resi ← `No Resi`; berat ← `Berat (gram)` |
+
+Header `Tgl Masuk`, `Berat Barang`, dan `Berat (gram)` dikenali. `Nama Jastip` bukan nama pelanggan; gunakan `Penerima` atau `Nama Konsumen`. Kolom `No.` dapat berulang dan bukan kunci. Baris tanpa resi dan placeholder di atas dilewati. Semua data dari Sheet hanya berstatus **Dalam Perjalanan**; sinkronisasi tidak mengubah berat yang bercampur kg/gram. Nama kapal tidak disimpan dalam model paket saat ini. Sumber Pesawat belum dikonfigurasi karena akses belum tersedia.
+
+Setelan Owner yang disarankan: jendela pencarian **2 bulan** dan **terapkan ke publik** aktif. Batas sinkron mengikuti cutoff berjalan secara otomatis; bila resi sama ditemukan di database tracking, hasil database dipakai. Sinkronisasi menyimpan ringkasan jumlah baris dibaca/valid/dilewati/error dan memperbarui cache.
+
+URL sumber divalidasi terhadap domain Google HTTPS yang diizinkan; token disimpan terenkripsi AES-256-GCM dan dimasking pada respons.
+
+### 8.2 Integrasi tracking Google lama
+
+`src/server/google-sheets.ts` mendukung:
+
+- Google Apps Script Web App untuk pencarian resi/nama saat URL dan token konfigurasi tersedia.
+- Google Sheets API v4 untuk spreadsheet privat menggunakan service account.
+- CSV ekspor Google Sheets publik, termasuk spreadsheet/tab default dalam konfigurasi aplikasi.
+
+Hasil/akses token tertentu di-cache sementara di memori (lookup Sheet umumnya 30 detik). Data hasil Sheet untuk paket dalam perjalanan tidak mengungkap berat/ongkir. Integrasi lama ini terpisah dari CRUD sumber data Owner, meskipun keduanya dapat membaca Google Sheets.
+
+## 9. Autentikasi, keamanan, dan konfigurasi
+
+- Secret sesi `SESSION_SECRET` harus minimal 32 karakter. Token ditandatangani HMAC-SHA256, berisi role dan masa berlaku 8 jam; server memverifikasi role/akun saat permintaan diterima.
+- Kredensial Owner dapat berasal dari `ADMIN_EMAIL`/`ADMIN_PASSWORD`; akun tambahan dapat dikonfigurasi melalui `ADMIN_USERS` atau tabel `admin_users`. Kredensial environment mengikuti validasi minimum pada server.
+- Otorisasi ditegakkan server: akses Owner-only mengembalikan 403 untuk akun Admin; sesi invalid mengembalikan 401.
+- Kredensial per sumber data dienkripsi dengan `DATA_SOURCE_ENCRYPTION_KEY` atau kunci turunan dari secret sesi. Validasi sumber mencegah URL di luar domain yang diizinkan dan tujuan lokal/private-network.
+- Koneksi tracking terpisah menggunakan PostgreSQL `default_transaction_read_only=on` dan query parameterized.
+- Token dashboard disimpan di `localStorage` browser dan dikirim sebagai Bearer token. Logout sisi klien menghapus token; endpoint logout sendiri tidak mencabut token server.
+
+Nama environment yang dibaca aplikasi:
+
+| Variabel                                                             | Tujuan                                                                           |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `DATABASE_URL`                                                       | PostgreSQL CMS dan operasional.                                                  |
+| `TRACKING_DATABASE_URL`                                              | PostgreSQL read-only untuk tabel paket sumber.                                   |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_USERS`                       | Akun dashboard.                                                                  |
+| `SESSION_SECRET`                                                     | Penandatanganan token sesi.                                                      |
+| `DATA_SOURCE_ENCRYPTION_KEY`                                         | Kunci enkripsi token sumber data (opsional; tersedia fallback dari secret sesi). |
+| `SYNC_INTERVAL_MINUTES`                                               | Interval sinkron otomatis dalam menit (default `30`; `0` menonaktifkan).        |
+| `GOOGLE_SHEETS_ID`, `GOOGLE_SHEETS_GID`                              | Sheet CSV publik legacy.                                                         |
+| `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` | Akses Google Sheets API privat.                                                  |
+| `GOOGLE_APPS_SCRIPT_URL`, `GOOGLE_APPS_SCRIPT_TOKEN`                 | Lookup Apps Script legacy.                                                       |
+
+Jangan menyimpan nilai kredensial produksi di PRD atau dokumentasi yang dibagikan.
+
+## 10. Runtime, skrip, dan pengujian
+
+| Perintah             | Fungsi                                                   |
+| -------------------- | -------------------------------------------------------- |
+| `npm run dev`        | Development server Vite pada port 3001.                  |
+| `npm run build`      | Build aplikasi.                                          |
+| `npm run build:node` | Build konfigurasi Node.                                  |
+| `npm run start`      | Menjalankan server produksi hasil build.                 |
+| `npm run db:push`    | Membuat/menyiapkan skema PostgreSQL CMS dan operasional. |
+| `npm run test`       | Menjalankan tes Vitest.                                  |
+| `npm run lint`       | Menjalankan ESLint.                                      |
+
+Tes di `src/test/` mencakup routing, CMS context, pelacakan publik, Google Sheets, fitur operasional/otorisasi, dan smoke test UI. Aset publik mencakup logo, `robots.txt`, sitemap, serta file verifikasi Search Console. Konfigurasi deployment juga memiliki `ecosystem.config.cjs` untuk PM2.
+
+## 11. Peta kode utama
 
 ```text
-/
-├── .env / .env.example          # Konfigurasi environment database, auth admin, & Google Sheets
-├── ecosystem.config.cjs         # Konfigurasi PM2 produksi
-├── package.json                 # Dependensi & npm scripts
-├── public/                      # Aset publik statis (logo.png, robots.txt, sitemap.xml, verifikasi Google)
-├── scripts/
-│   ├── google-apps-script.gs    # Script Google Apps Script untuk lookup resi & nama konsumen
-│   └── start-server.mjs         # Entry point server produksi Nitro
-├── data/
-│   ├── cms-data.json            # Persistent storage lokal fallback untuk CMS
-│   └── ops-store.json           # Persistent storage lokal fallback untuk sumber data, cache paket, & audit log
-└── src/
-    ├── assets/                  # Gambar default (hero.jpg, port.jpg, logo.png.asset.json)
-    ├── components/
-    │   ├── admin/               # Panel dashboard (package-search, package-export, data-sources, audit-logs, media-cms, save-bars)
-    │   ├── ui/                  # Komponen UI Shadcn / Radix
-    │   ├── site-header.tsx      # Navbar publik
-    │   ├── site-footer.tsx      # Footer publik
-    │   └── whatsapp-float.tsx   # Tombol WhatsApp mengambang
-    ├── lib/
-    │   ├── auth-context.tsx     # State autentikasi admin, role OWNER/ADMIN, & token
-    │   ├── cms-context.tsx      # State global CMS, draft, save, & preview
-    │   ├── cms-defaults.ts      # Konten awal bawaan seluruh halaman
-    │   ├── cms-images.ts        # Preset gambar logistik & utilitas kompresi upload gambar
-    │   ├── cms-server.ts        # Server function loader data CMS publik
-    │   ├── cms-types.ts         # Tipe data TypeScript seluruh struktur CMS
-    │   ├── pdf-export.ts        # Generator laporan PDF A4 (jspdf + jspdf-autotable)
-    │   ├── services.ts          # Data & tipe layanan pengiriman (Hemat, Pesawat, Kargo, Pelni)
-    │   ├── site.ts              # Helper logo, URL, formatRupiah, & generator link WhatsApp
-    │   └── tracking.ts          # Tipe data Shipment, NormalizedPackage, DataSource, & PublicTrackingResult
-    ├── routes/
-    │   ├── __root.tsx           # Root shell, head meta, providers, & kondisional header/footer
-    │   ├── index.tsx            # Halaman Beranda (/)
-    │   ├── layanan.tsx          # Halaman Layanan & Tarif (/layanan)
-    │   ├── lacak.tsx            # Halaman Lacak Paket (/lacak)
-    │   ├── kontak.tsx           # Halaman Kontak (/kontak)
-    │   └── admin.tsx            # Halaman Login Split-Screen & Dashboard Admin/Owner (/admin)
-    ├── server/
-    │   ├── api.ts               # Express API & Web Fetch handler (/api/*) dengan RBAC requireAdmin/requireOwner
-    │   ├── db.ts                # Koneksi PostgreSQL CMS & Read-Only Tracking + query terpadu
-    │   ├── db-push.ts           # Script CLI npm run db:push untuk migrasi tabel CMS & operasional
-    │   ├── google-sheets.ts     # Integrasi Google Sheets CSV, Service Account, & Apps Script
-    │   ├── ops-store.ts         # Penyimpanan sumber data, cache sinkronisasi, pengaturan, & audit log
-    │   ├── package-service.ts   # Layer terpadu normalisasi paket, filter, sinkronisasi, & tracking
-    │   └── security.ts          # Enkripsi AES-256-GCM, hashing scrypt, SSRF check, & rate limiting
-    ├── server.ts                # Entry server SSR TanStack Start + API dispatcher
-    ├── styles.css               # Konfigurasi tema Tailwind CSS v4 & palet warna OKLCH
-    └── test/                    # Unit & integration test suite (Vitest)
+src/
+├── routes/                 # Halaman publik, root, dan dashboard admin
+├── components/admin/       # Editor CMS, pencarian/ekspor, sumber data, audit
+├── components/ui/          # Komponen UI
+├── lib/
+│   ├── cms-context.tsx     # State CMS, draft, simpan dan preview
+│   ├── cms-defaults.ts     # Konten CMS awal
+│   ├── cms-types.ts        # Tipe data CMS
+│   ├── services.ts         # Data layanan/tarif default
+│   ├── tracking.ts         # Tipe paket, sumber data dan status
+│   └── pdf-export.ts       # Generator PDF sisi klien
+├── server/
+│   ├── api.ts              # Endpoint API, autentikasi, RBAC
+│   ├── db.ts               # PostgreSQL CMS dan query tracking read-only
+│   ├── db-push.ts          # Setup skema PostgreSQL
+│   ├── ops-store.ts        # Settings, sumber data, cache, audit, fallback
+│   ├── package-service.ts  # Normalisasi, pencarian dan sinkronisasi paket
+│   ├── google-sheets.ts    # Integrasi Google Sheets
+│   └── security.ts         # Password, enkripsi, validasi URL, rate limit
+└── test/                   # Tes otomatis
 ```

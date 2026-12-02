@@ -91,6 +91,41 @@ Never set `DATABASE_URL` to the internal package database. Ensure the VPS can
 reach `TRACKING_DATABASE_URL` over a private network or SSH tunnel; do not expose
 the database port publicly.
 
+## Configure Owner data sources
+
+For expedition-sheet imports, create each Owner source as `google_sheets_csv`
+and use the GID for the specific tab. Do not select `google_drive` for an `.xlsx`
+file: the downloaded file is parsed as CSV. Set the service type and warehouse
+location explicitly on each source so the service name matches the tracking
+database; do not map the Sheet's service column (including misspellings).
+
+| Source/tab | Warehouse | Service | Column mappings |
+| --- | --- | --- | --- |
+| Manokwari/Pelni — `JASTIP ANGGUN` | Manokwari | `Jastip Pelni` | Date: `Tgl Masuk`; customer: `Penerima`; resi: `No Resi`; weight: `Berat Barang` |
+| Surabaya — `ANGGUN` | Surabaya | `Jastip Pelni` | Date: `Tanggal Masuk`; customer: `Nama Konsumen`; resi: `No Resi`; weight: `Berat (gram)` |
+| Surabaya — `AGJT` | Surabaya | `Jastip Hemat` | Date: `Tanggal Masuk`; customer: `Nama Konsumen`; resi: `No Resi`; weight: `Berat (gram)` |
+
+The Owner search window should be **2 months** with **apply to public** enabled.
+Sync uses the later of the source/global start date and the rolling window cutoff.
+Rows before that date are counted as skipped; rows without a date remain accepted.
+Unpicked packages are never hidden by the search window, while picked-up packages
+outside it are filtered. The placeholder resis `PRIBADI`, `GOJEK`,
+`RESI TIDAK JELAS`, `TIDAK JELAS`, and `-` are skipped. `Nama Jastip` is not a
+customer-name column; the supported customer columns are `Penerima` and
+`Nama Konsumen`. `No.` is not unique. Weight is kept as entered because the
+source values mix kilograms and grams; normalization is pending a client decision.
+The current package model does not store the vessel-name column. Pesawat is not
+configured until access is available.
+
+Every synced CSV-sheet row is **Dalam Perjalanan**. Public results from the
+tracking database take precedence when the same resi is present there; names,
+weight, and shipping cost remain hidden for packages that have not arrived.
+
+Automatic source sync runs every 30 minutes by default. Set
+`SYNC_INTERVAL_MINUTES=0` to disable it. The scheduler starts once per process;
+for deployments with multiple PM2/server instances, set it to `0` on every
+instance and use an external cron to call the Owner sync endpoint instead.
+
 ## Built with
 
 - React for the website UI
