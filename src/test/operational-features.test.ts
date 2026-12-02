@@ -23,7 +23,9 @@ import {
   detectColumnIndexes,
   isOnOrAfterSyncStartDate,
   isWithinSearchWindow,
+  normalizeDateIso,
   normalizePostgresPackageRow,
+  parseDateWithoutYear,
   parseCsvIntoNormalizedPackages,
   filterPackagesForAdmin,
   resolvePackageStatus,
@@ -249,6 +251,120 @@ describe("Operational Admin Features & Security", () => {
       ["Budi Santoso", "1.5"],
       ["12345", "250"],
     ]);
+  });
+
+  it("resolves yearless Indonesian and English sheet dates across a year boundary", () => {
+    expect(normalizeDateIso("9-Apr")).toBeNull();
+    expect(normalizeDateIso("9-Mei")).toBeNull();
+    expect(parseDateWithoutYear("9-Apr")).toEqual({ day: 9, month: 4 });
+    expect(parseDateWithoutYear("9 Mei")).toEqual({ day: 9, month: 5 });
+    expect(parseDateWithoutYear("9/4")).toEqual({ day: 9, month: 4 });
+
+    const parsed = parseCsvIntoNormalizedPackages(
+      [
+        "No Resi,Nama Konsumen,Tgl Masuk",
+        "APR,April,9-Apr",
+        "MEI,Mei,9-Mei",
+        "AUG,August,9-Aug",
+        "AGU,Agustus,10-Agu",
+        "OCT,October,9-Oct",
+        "OKT,Oktober,10-Okt",
+        "DES,Desember,31-Des",
+        "JAN,Januari,1-Jan",
+        "EXPLICIT,Tanggal Penuh,2026-10-15",
+        "NOV,November,5-Nov",
+      ].join("\n"),
+      {
+        id: "yearless-dates",
+        name: "Yearless Dates",
+        sourceType: "google_sheets_csv",
+        serviceType: "Jastip Pelni",
+        warehouseLocation: "Surabaya",
+        columnMapping: {},
+        syncStartDate: null,
+      },
+      null,
+      "2026-12-03T00:00:00.000Z",
+      new Date("2026-12-03T00:00:00.000Z"),
+    );
+
+    expect(parsed.packages.map((pkg) => pkg.warehouseArrivedAt)).toEqual([
+      "2025-04-09",
+      "2025-05-09",
+      "2025-08-09",
+      "2025-08-10",
+      "2025-10-09",
+      "2025-10-10",
+      "2025-12-31",
+      "2026-01-01",
+      "2026-10-15",
+      "2026-11-05",
+    ]);
+  });
+
+  it("keeps the inferred year across small out-of-order sheet dates", () => {
+    const dateSequences = [
+      {
+        input: ["5-Nov", "29-Nov", "3-Des", "29-Nov"],
+        expected: ["2026-11-05", "2026-11-29", "2026-12-03", "2026-11-29"],
+      },
+      {
+        input: ["28-Mei", "29-Mei", "28-Mei", "29-Mei"],
+        expected: ["2026-05-28", "2026-05-29", "2026-05-28", "2026-05-29"],
+      },
+    ];
+
+    for (const { input, expected } of dateSequences) {
+      const parsed = parseCsvIntoNormalizedPackages(
+        [
+          "No Resi,Nama Konsumen,Tgl Masuk",
+          ...input.map((date, index) => `RESI-${index + 1},Customer ${index + 1},${date}`),
+        ].join("\n"),
+        {
+          id: "out-of-order-dates",
+          name: "Out of Order Dates",
+          sourceType: "google_sheets_csv",
+          serviceType: "Jastip Pelni",
+          warehouseLocation: "Surabaya",
+          columnMapping: {},
+          syncStartDate: null,
+        },
+        null,
+        "2026-12-03T00:00:00.000Z",
+        new Date("2026-12-03T00:00:00.000Z"),
+      );
+
+      expect(parsed.packages.map((pkg) => pkg.warehouseArrivedAt)).toEqual(expected);
+    }
+  });
+
+  it("warns when more than five percent of resi rows lack a determinable date", () => {
+    const csv = [
+      "No Resi,Nama Konsumen,Tgl Masuk",
+      ...Array.from(
+        { length: 20 },
+        (_, index) => `RESI-${index + 1},Customer ${index + 1},${index < 2 ? "" : "2026-11-01"}`,
+      ),
+    ].join("\n");
+    const parsed = parseCsvIntoNormalizedPackages(
+      csv,
+      {
+        id: "missing-dates",
+        name: "Missing Dates",
+        sourceType: "google_sheets_csv",
+        serviceType: "Jastip Pelni",
+        warehouseLocation: "Surabaya",
+        columnMapping: {},
+        syncStartDate: null,
+      },
+      null,
+      "2026-12-03T00:00:00.000Z",
+      new Date("2026-12-03T00:00:00.000Z"),
+    );
+
+    expect(parsed.packages).toHaveLength(20);
+    expect(parsed.packages.filter((pkg) => pkg.warehouseArrivedAt === null)).toHaveLength(2);
+    expect(parsed.summary.message).toContain("2 dari 20 baris ber-resi");
   });
 
   it("enforces syncStartDate and skips legacy rows before September 2026", () => {

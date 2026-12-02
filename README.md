@@ -107,7 +107,10 @@ database; do not map the Sheet's service column (including misspellings).
 
 The Owner search window should be **2 months** with **apply to public** enabled.
 Sync uses the later of the source/global start date and the rolling window cutoff.
-Rows before that date are counted as skipped; rows without a date remain accepted.
+Rows before that date are counted as skipped. Dates without a year (`d-MMM`,
+`d MMM`, or `d/M`) are resolved from the Sheet's ascending row order, including
+year rollover; rows without a determinable date remain accepted. Sync summaries
+warn when more than 5% of rows with a resi have no determinable date.
 Unpicked packages are never hidden by the search window, while picked-up packages
 outside it are filtered. The placeholder resis `PRIBADI`, `GOJEK`,
 `RESI TIDAK JELAS`, `TIDAK JELAS`, and `-` are skipped. `Nama Jastip` is not a

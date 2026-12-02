@@ -97,10 +97,13 @@ export interface AdminPackageFilterResult {
 const INDONESIAN_MONTHS: Record<string, number> = {
   jan: 1,
   januari: 1,
+  january: 1,
   feb: 2,
   februari: 2,
+  february: 2,
   mar: 3,
   maret: 3,
+  march: 3,
   apr: 4,
   april: 4,
   mei: 5,
@@ -113,20 +116,46 @@ const INDONESIAN_MONTHS: Record<string, number> = {
   agt: 8,
   agustus: 8,
   aug: 8,
+  august: 8,
   sep: 9,
   sept: 9,
   september: 9,
   okt: 10,
   oktober: 10,
   oct: 10,
+  october: 10,
   nov: 11,
   november: 11,
   des: 12,
   desember: 12,
   dec: 12,
+  december: 12,
 };
 
 const PLACEHOLDER_RESIS = new Set(["PRIBADI", "GOJEK", "RESI TIDAK JELAS", "TIDAK JELAS", "-"]);
+const YEAR_ROLLOVER_THRESHOLD_DAYS = 180; // Ignore small row-order inconsistencies when detecting year rollover.
+
+export function parseDateWithoutYear(
+  raw: string | null | undefined,
+): { day: number; month: number } | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+
+  const textMatch = trimmed.match(/^(\d{1,2})(?:-|\s+)([a-zA-Z]+)$/);
+  if (textMatch) {
+    const day = Number(textMatch[1]);
+    const month = INDONESIAN_MONTHS[textMatch[2]!.toLowerCase()];
+    if (month && day >= 1 && day <= 31) return { day, month };
+    return null;
+  }
+
+  const numericMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})$/);
+  if (!numericMatch) return null;
+  const day = Number(numericMatch[1]);
+  const month = Number(numericMatch[2]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { day, month };
+}
 
 export function normalizeHeaderName(value: string): string {
   return value
@@ -173,12 +202,92 @@ export function normalizeDateIso(raw: string | null | undefined): string | null 
     }
   }
 
+  if (!/\d{4}/.test(trimmed)) return null;
+
   const parsed = new Date(trimmed);
   if (!Number.isNaN(parsed.getTime())) {
     return parsed.toISOString().slice(0, 10);
   }
 
   return null;
+}
+
+function dateIsoForDayMonth(year: number, day: number, month: number): string | null {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+function findDateForYearOrPrevious(
+  year: number,
+  day: number,
+  month: number,
+): { year: number; iso: string } | null {
+  for (let candidateYear = year; candidateYear >= year - 8; candidateYear -= 1) {
+    const iso = dateIsoForDayMonth(candidateYear, day, month);
+    if (iso) return { year: candidateYear, iso };
+  }
+  return null;
+}
+
+function resolveDateColumnRows(
+  rows: string[][],
+  firstRowIndex: number,
+  dateColumnIndex: number,
+  now: Date,
+): Map<number, string> {
+  const resolvedDates = new Map<number, string>();
+  if (dateColumnIndex < 0) return resolvedDates;
+
+  const tomorrow = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1))
+    .toISOString()
+    .slice(0, 10);
+  const currentYear = now.getUTCFullYear();
+  let dateBelow: string | null = null;
+
+  for (let rowIndex = rows.length - 1; rowIndex >= firstRowIndex; rowIndex -= 1) {
+    const rawDate = rows[rowIndex]?.[dateColumnIndex]?.trim() ?? "";
+    if (!rawDate) continue;
+
+    const fullDate = normalizeDateIso(rawDate);
+    if (fullDate) {
+      resolvedDates.set(rowIndex, fullDate);
+      dateBelow = fullDate;
+      continue;
+    }
+
+    const dateParts = parseDateWithoutYear(rawDate);
+    if (!dateParts) continue;
+
+    let year = currentYear;
+    let candidate = findDateForYearOrPrevious(year, dateParts.day, dateParts.month);
+    if (candidate && candidate.iso > tomorrow) {
+      year = candidate.year - 1;
+      candidate = findDateForYearOrPrevious(year, dateParts.day, dateParts.month);
+    }
+    while (
+      candidate &&
+      dateBelow &&
+      (Date.parse(candidate.iso) - Date.parse(dateBelow)) / 86_400_000 >
+        YEAR_ROLLOVER_THRESHOLD_DAYS
+    ) {
+      year = candidate.year - 1;
+      candidate = findDateForYearOrPrevious(year, dateParts.day, dateParts.month);
+    }
+
+    if (candidate) {
+      resolvedDates.set(rowIndex, candidate.iso);
+      dateBelow = candidate.iso;
+    }
+  }
+
+  return resolvedDates;
 }
 
 export function isOnOrAfterSyncStartDate(
@@ -519,6 +628,7 @@ export function parseCsvIntoNormalizedPackages(
   >,
   effectiveSyncStartDate: string | null,
   syncedAt = new Date().toISOString(),
+  now = new Date(),
 ): {
   headers: string[];
   packages: NormalizedPackage[];
@@ -554,11 +664,19 @@ export function parseCsvIntoNormalizedPackages(
     };
   }
 
+  const resolvedRowDates = resolveDateColumnRows(
+    rows,
+    headerRowIndex + 1,
+    indexes.warehouseArrivedAt,
+    now,
+  );
   const headers = (rows[headerRowIndex] ?? []).map((h) => h.trim()).filter(Boolean);
   const packages: NormalizedPackage[] = [];
   let rowsRead = 0;
   let rowsSkipped = 0;
   let rowsSkippedBeforeStartDate = 0;
+  let rowsWithResi = 0;
+  let rowsWithoutDeterminateDate = 0;
 
   for (let i = headerRowIndex + 1; i < rows.length; i += 1) {
     const row = rows[i] ?? [];
@@ -588,10 +706,13 @@ export function parseCsvIntoNormalizedPackages(
       continue;
     }
 
+    rowsWithResi += 1;
     const rawDate =
       indexes.warehouseArrivedAt >= 0 ? (row[indexes.warehouseArrivedAt] ?? "").trim() : "";
+    const resolvedDate = resolvedRowDates.get(i) ?? normalizeDateIso(rawDate);
+    if (!resolvedDate) rowsWithoutDeterminateDate += 1;
     const effectiveStart = latestDateIso(source.syncStartDate, effectiveSyncStartDate);
-    if (!isOnOrAfterSyncStartDate(rawDate, effectiveStart)) {
+    if (!isOnOrAfterSyncStartDate(resolvedDate, effectiveStart)) {
       rowsSkippedBeforeStartDate += 1;
       rowsSkipped += 1;
       continue;
@@ -611,7 +732,7 @@ export function parseCsvIntoNormalizedPackages(
     // Source sheets mix kilograms and grams; retain the raw value until the client decides normalization.
     const priceRaw = indexes.price >= 0 ? (row[indexes.price] ?? "").trim() : "";
     const notesRaw = indexes.notes >= 0 ? (row[indexes.notes] ?? "").trim() : "";
-    const normalizedDate = normalizeDateIso(rawDate) ?? (rawDate || null);
+    const normalizedDate = resolvedDate ?? (rawDate || null);
 
     const statusResolved =
       source.sourceType === "google_sheets_csv"
@@ -652,6 +773,11 @@ export function parseCsvIntoNormalizedPackages(
     });
   }
 
+  const dateWarning =
+    rowsWithResi > 0 && rowsWithoutDeterminateDate / rowsWithResi > 0.05
+      ? `Peringatan: tanggal tidak dapat ditentukan pada ${rowsWithoutDeterminateDate} dari ${rowsWithResi} baris ber-resi (lebih dari 5%).`
+      : undefined;
+
   return {
     headers,
     packages,
@@ -662,6 +788,7 @@ export function parseCsvIntoNormalizedPackages(
       rowsSkippedBeforeStartDate,
       rowsError: 0,
       syncedAt,
+      ...(dateWarning ? { message: dateWarning } : {}),
     },
   };
 }
@@ -851,13 +978,18 @@ async function performDataSourceSyncById(
   );
   try {
     const csv = await fetchSourceCsvText(source);
-    const parsed = parseCsvIntoNormalizedPackages(csv, source, effectiveStartDate, now);
+    const parsed = parseCsvIntoNormalizedPackages(csv, source, effectiveStartDate, now, nowDate);
 
     if (parsed.summary.rowsError === 0) {
       await replacePackagesForSource(source.id, parsed.packages);
       const summary: DataSourceSyncSummary = {
         ...parsed.summary,
-        message: `Sinkronisasi selesai: ${parsed.summary.rowsValid} paket disimpan, ${parsed.summary.rowsSkippedBeforeStartDate} dilewati sebelum batas tanggal efektif ${effectiveStartDate ?? "tidak ditentukan"}.`,
+        message: [
+          `Sinkronisasi selesai: ${parsed.summary.rowsValid} paket disimpan, ${parsed.summary.rowsSkippedBeforeStartDate} dilewati sebelum batas tanggal efektif ${effectiveStartDate ?? "tidak ditentukan"}.`,
+          parsed.summary.message,
+        ]
+          .filter(Boolean)
+          .join(" "),
       };
       await updateDataSourceSyncResult(source.id, summary, now);
       await saveOperationalSettings({ lastGlobalSyncAt: now }, "system-sync");
