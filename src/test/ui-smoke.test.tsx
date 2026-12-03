@@ -13,7 +13,14 @@ import { LayananPageView } from "@/routes/layanan";
 import { LacakPageView } from "@/routes/lacak";
 import { KontakPageView } from "@/routes/kontak";
 import { Route as AdminRoute } from "@/routes/admin";
+import { DataSourcesPanel } from "@/components/admin/data-sources-panel";
+import { PackageExportPanel } from "@/components/admin/package-export-panel";
 import { getUniqueServiceOptions } from "@/components/admin/package-export-panel";
+import {
+  formatAppliedFilterSummary,
+  hasUnappliedPackageFilters,
+  isLargePackageExport,
+} from "@/lib/package-export-filters";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
@@ -249,6 +256,73 @@ describe("UI & Menu Smoke Tests (Public Pages + All Admin Dashboard Tabs)", () =
         ["jastip hemat+", "jastip kargo", "JASTIP  PESAWAT"],
       ),
     ).toEqual(["Jastip Hemat", "Jastip Pesawat", "jastip kargo"]);
+  });
+
+  it("summarizes applied export filters and detects unapplied or large-export states", () => {
+    const appliedFilters = {
+      service: "all",
+      from: "2026-12-01",
+      to: "2026-12-03",
+      warehouse: "all",
+      status: "all",
+      search: "",
+    };
+    expect(formatAppliedFilterSummary(412, appliedFilters, 2, true)).toContain(
+      "Menampilkan 412 paket · 01 Des–03 Des 2026 · Semua gudang",
+    );
+    expect(hasUnappliedPackageFilters({ ...appliedFilters, search: "resi" }, appliedFilters)).toBe(
+      true,
+    );
+    expect(hasUnappliedPackageFilters(appliedFilters, appliedFilters)).toBe(false);
+    expect(isLargePackageExport(2000)).toBe(false);
+    expect(isLargePackageExport(2001)).toBe(true);
+  });
+
+  it("shows source weight unit choices and highlights export filters before applying them", async () => {
+    const sourcesView = renderWithProviders(<DataSourcesPanel />);
+    try {
+      await sourcesView.render();
+      const addSourceButton = Array.from(sourcesView.container.querySelectorAll("button")).find(
+        (button) => button.textContent?.includes("Tambah Sumber Data"),
+      );
+      expect(addSourceButton).toBeDefined();
+      await act(async () => addSourceButton!.click());
+      expect(sourcesView.container.textContent).toContain("Satuan Berat");
+      expect(
+        sourcesView.container.querySelector('select option[value="auto"]')?.textContent,
+      ).toContain("Otomatis");
+    } finally {
+      await sourcesView.unmount();
+    }
+
+    const exportView = renderWithProviders(<PackageExportPanel />);
+    try {
+      await exportView.render();
+      expect(exportView.container.textContent).toContain("Menampilkan 0 paket");
+      expect(exportView.container.textContent).toContain("Semua gudang");
+
+      const serviceSelect = exportView.container.querySelector(
+        "form select",
+      ) as HTMLSelectElement | null;
+      expect(serviceSelect).not.toBeNull();
+      await act(async () => {
+        serviceSelect!.value = "Jastip Hemat";
+        serviceSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(exportView.container.textContent).toContain(
+        "Filter belum diterapkan — tekan Tampilkan Data",
+      );
+
+      const applyButton = Array.from(exportView.container.querySelectorAll("button")).find(
+        (button) => button.textContent?.includes("Tampilkan Data"),
+      );
+      await act(async () => applyButton!.click());
+      expect(exportView.container.textContent).not.toContain(
+        "Filter belum diterapkan — tekan Tampilkan Data",
+      );
+    } finally {
+      await exportView.unmount();
+    }
   });
 
   beforeEach(() => {

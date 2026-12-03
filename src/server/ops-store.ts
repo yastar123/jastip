@@ -9,6 +9,7 @@ import {
   type DataSourceRecord,
   type DataSourceSyncSummary,
   type DataSourceType,
+  type WeightUnit,
   type NormalizedPackage,
 } from "../lib/tracking";
 import { encryptSecret, maskSecret, sanitizeAuditPayload } from "./security";
@@ -58,6 +59,7 @@ function createDefaultDataSources(): StoredDataSource[] {
       serviceType: "Jastip Pelni",
       warehouseLocation: "Surabaya",
       sourceType: "google_sheets_csv",
+      weightUnit: "kg",
       sourceUrl:
         "https://docs.google.com/spreadsheets/d/1ItA4AiUPjwZqlFHUFG2l_rcgqwgKaPau/edit?gid=196862560#gid=196862560",
       spreadsheetId: "1ItA4AiUPjwZqlFHUFG2l_rcgqwgKaPau",
@@ -89,6 +91,7 @@ function createDefaultDataSources(): StoredDataSource[] {
       serviceType: "Jastip Pesawat",
       warehouseLocation: "Jakarta",
       sourceType: "google_sheets_csv",
+      weightUnit: "kg",
       sourceUrl:
         "https://docs.google.com/spreadsheets/d/15PoD1RdeIh-zfXKm7SG8nzctLINGPYe5/edit?gid=2035133146#gid=2035133146",
       spreadsheetId: "15PoD1RdeIh-zfXKm7SG8nzctLINGPYe5",
@@ -145,7 +148,10 @@ function loadOpsStore(): OpsFileStore {
       return {
         settings: { ...createDefaultSettings(), ...(parsed.settings ?? {}) },
         dataSources: Array.isArray(parsed.dataSources)
-          ? parsed.dataSources
+          ? parsed.dataSources.map((source) => ({
+              ...source,
+              weightUnit: source.weightUnit ?? "kg",
+            }))
           : createDefaultDataSources(),
         packageCache: Array.isArray(parsed.packageCache) ? parsed.packageCache : [],
         auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
@@ -189,6 +195,7 @@ export function toPublicDataSource(source: StoredDataSource): DataSourceRecord {
   const { encryptedToken, ...rest } = source;
   return {
     ...rest,
+    weightUnit: rest.weightUnit ?? "kg",
     hasSecretToken: Boolean(encryptedToken || rest.hasSecretToken),
     maskedSecretToken: encryptedToken ? maskSecret(encryptedToken) : rest.maskedSecretToken,
   };
@@ -212,6 +219,7 @@ export async function ensureOpsSchema(client: pg.PoolClient): Promise<void> {
       service_type VARCHAR(128) NOT NULL,
       warehouse_location VARCHAR(128) NOT NULL,
       source_type VARCHAR(64) NOT NULL,
+      weight_unit VARCHAR(16) NOT NULL DEFAULT 'kg',
       source_url TEXT NOT NULL,
       spreadsheet_id VARCHAR(255) NOT NULL DEFAULT '',
       sheet_gid VARCHAR(64) NOT NULL DEFAULT '',
@@ -226,6 +234,9 @@ export async function ensureOpsSchema(client: pg.PoolClient): Promise<void> {
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+
+    ALTER TABLE data_sources
+      ADD COLUMN IF NOT EXISTS weight_unit VARCHAR(16) NOT NULL DEFAULT 'kg';
 
     CREATE TABLE IF NOT EXISTS package_cache (
       id VARCHAR(255) PRIMARY KEY,
@@ -407,6 +418,7 @@ function mapPgDataSource(row: Record<string, unknown>): StoredDataSource {
     serviceType: String(row.service_type),
     warehouseLocation: String(row.warehouse_location),
     sourceType: row.source_type as DataSourceType,
+    weightUnit: (row.weight_unit as WeightUnit | undefined) ?? "kg",
     sourceUrl: String(row.source_url),
     spreadsheetId: String(row.spreadsheet_id ?? ""),
     sheetGid: String(row.sheet_gid ?? ""),
@@ -462,6 +474,7 @@ export type CreateDataSourceInput = {
   serviceType: string;
   warehouseLocation: string;
   sourceType: DataSourceType;
+  weightUnit?: WeightUnit;
   sourceUrl: string;
   spreadsheetId?: string;
   sheetGid?: string;
@@ -481,6 +494,7 @@ export async function createDataSource(input: CreateDataSourceInput): Promise<Da
     serviceType: input.serviceType.trim(),
     warehouseLocation: input.warehouseLocation.trim(),
     sourceType: input.sourceType,
+    weightUnit: input.weightUnit ?? "kg",
     sourceUrl: input.sourceUrl.trim(),
     spreadsheetId: (input.spreadsheetId ?? "").trim(),
     sheetGid: (input.sheetGid ?? "").trim(),
@@ -506,16 +520,17 @@ export async function createDataSource(input: CreateDataSourceInput): Promise<Da
     try {
       await pool.query(
         `INSERT INTO data_sources (
-           id, name, service_type, warehouse_location, source_type, source_url,
+           id, name, service_type, warehouse_location, source_type, weight_unit, source_url,
            spreadsheet_id, sheet_gid, column_mapping, notes, encrypted_token,
            sync_start_date, is_active, is_archived, created_at, updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
         [
           record.id,
           record.name,
           record.serviceType,
           record.warehouseLocation,
           record.sourceType,
+          record.weightUnit,
           record.sourceUrl,
           record.spreadsheetId,
           record.sheetGid,
@@ -558,6 +573,7 @@ export async function updateDataSource(
         ? patch.warehouseLocation.trim()
         : existing.warehouseLocation,
     sourceType: patch.sourceType !== undefined ? patch.sourceType : existing.sourceType,
+    weightUnit: patch.weightUnit !== undefined ? patch.weightUnit : (existing.weightUnit ?? "kg"),
     sourceUrl: patch.sourceUrl !== undefined ? patch.sourceUrl.trim() : existing.sourceUrl,
     spreadsheetId:
       patch.spreadsheetId !== undefined ? patch.spreadsheetId.trim() : existing.spreadsheetId,
@@ -587,15 +603,16 @@ export async function updateDataSource(
            service_type = $3,
            warehouse_location = $4,
            source_type = $5,
-           source_url = $6,
-           spreadsheet_id = $7,
-           sheet_gid = $8,
-           column_mapping = $9,
-           notes = $10,
-           encrypted_token = $11,
-           sync_start_date = $12,
-           is_active = $13,
-           is_archived = $14,
+           weight_unit = $6,
+           source_url = $7,
+           spreadsheet_id = $8,
+           sheet_gid = $9,
+           column_mapping = $10,
+           notes = $11,
+           encrypted_token = $12,
+           sync_start_date = $13,
+           is_active = $14,
+           is_archived = $15,
            updated_at = CURRENT_TIMESTAMP
          WHERE id = $1`,
         [
@@ -604,6 +621,7 @@ export async function updateDataSource(
           updated.serviceType,
           updated.warehouseLocation,
           updated.sourceType,
+          updated.weightUnit,
           updated.sourceUrl,
           updated.spreadsheetId,
           updated.sheetGid,

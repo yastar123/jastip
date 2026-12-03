@@ -73,6 +73,8 @@ export type NormalizedPackage = {
 export type DataSourceType =
   "google_sheets_csv" | "google_sheets_api" | "apps_script" | "google_drive";
 
+export type WeightUnit = "gram" | "kg" | "auto";
+
 export type DataSourceColumnMapping = {
   resi?: string;
   customerName?: string;
@@ -101,6 +103,7 @@ export type DataSourceRecord = {
   serviceType: string;
   warehouseLocation: WarehouseLocation;
   sourceType: DataSourceType;
+  weightUnit: WeightUnit;
   sourceUrl: string;
   spreadsheetId: string;
   sheetGid: string;

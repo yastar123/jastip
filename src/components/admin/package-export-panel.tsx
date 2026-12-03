@@ -29,6 +29,11 @@ import {
   type PdfOrientationMode,
   sanitizeExportColumns,
 } from "@/lib/pdf-export";
+import {
+  formatAppliedFilterSummary,
+  hasUnappliedPackageFilters,
+  isLargePackageExport,
+} from "@/lib/package-export-filters";
 
 const COLUMN_PREFS_STORAGE_KEY = "jastip_admin_pdf_columns_v1";
 const PAGE_SIZE = 8;
@@ -143,6 +148,15 @@ export function PackageExportPanel() {
 
   const packages = data?.packages ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+  const draftFilters = {
+    service,
+    from: fromDate,
+    to: toDate,
+    warehouse,
+    status: statusFilter,
+    search: textQuery,
+  };
+  const hasUnappliedFilters = hasUnappliedPackageFilters(draftFilters, appliedFilters);
 
   const activeColumns = useMemo(() => {
     const base = sanitizeExportColumns(selectedColumns, false);
@@ -180,6 +194,12 @@ export function PackageExportPanel() {
     }
     if (activeColumns.length === 0) {
       toast.error("Pilih minimal 1 kolom sebelum melakukan Export PDF.");
+      return;
+    }
+    if (
+      isLargePackageExport(data.total) &&
+      !confirm("Ekspor besar, pertimbangkan mempersempit tanggal. Lanjutkan ekspor PDF?")
+    ) {
       return;
     }
     if (
@@ -391,7 +411,7 @@ export function PackageExportPanel() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
           <p className="text-xs text-muted-foreground tabular-nums">
             {data
-              ? `Menampilkan ${data.total} paket${data.excludedByWindowCount > 0 && !fromDate && !toDate ? ` (${data.excludedByWindowCount} arsip di luar rentang ${data.windowMonths} bulan)` : ""}`
+              ? `${formatAppliedFilterSummary(data.total, appliedFilters, data.windowMonths, data.includeAllHistory)}${data.excludedByWindowCount > 0 && !appliedFilters.from && !appliedFilters.to ? ` (${data.excludedByWindowCount} arsip di luar rentang ${data.windowMonths} bulan)` : ""}`
               : "Tekan Tampilkan Data untuk memuat daftar dari database tracking."}
           </p>
           <div className="flex items-center gap-2">
@@ -418,18 +438,29 @@ export function PackageExportPanel() {
             >
               Reset Filter
             </button>
-            <button
-              type="submit"
-              disabled={isFetching}
-              className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-xs font-bold text-primary-foreground shadow-sm hover:bg-primary-deep disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {isFetching ? (
-                <RefreshCw className="size-3.5 animate-spin" />
-              ) : (
-                <Filter className="size-3.5" />
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {hasUnappliedFilters && (
+                <span className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                  Filter belum diterapkan — tekan Tampilkan Data
+                </span>
               )}
-              <span>Tampilkan Data</span>
-            </button>
+              <button
+                type="submit"
+                disabled={isFetching}
+                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold text-primary-foreground shadow-sm disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                  hasUnappliedFilters
+                    ? "bg-primary ring-2 ring-primary/30 ring-offset-2 hover:bg-primary-deep"
+                    : "bg-primary hover:bg-primary-deep"
+                }`}
+              >
+                {isFetching ? (
+                  <RefreshCw className="size-3.5 animate-spin" />
+                ) : (
+                  <Filter className="size-3.5" />
+                )}
+                <span>Tampilkan Data</span>
+              </button>
+            </div>
           </div>
         </div>
       </form>

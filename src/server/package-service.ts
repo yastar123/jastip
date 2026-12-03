@@ -4,6 +4,7 @@ import {
   type DataSourceSyncSummary,
   type NormalizedPackage,
   type PublicTrackingResult,
+  type WeightUnit,
 } from "../lib/tracking";
 import { type AppCMSData } from "../lib/cms-types";
 import {
@@ -300,6 +301,39 @@ export function isOnOrAfterSyncStartDate(
   const rowIso = normalizeDateIso(rawDate);
   if (!rowIso) return true; // Keep rows that have no date column/value
   return rowIso >= startIso;
+}
+
+export function normalizeWeightToKg(
+  raw: string | null | undefined,
+  sourceUnit?: WeightUnit,
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+
+  const compact = trimmed.replace(/\s+/g, "");
+  const numericMatch = compact.match(/^([+-]?(?:\d[\d.,]*|[.,]\d+))(?:kgs?|grams?|g)?$/i);
+  if (!numericMatch) return null;
+  let numeric = numericMatch[1]!;
+  const lastComma = numeric.lastIndexOf(",");
+  const lastDot = numeric.lastIndexOf(".");
+  if (lastComma >= 0 && lastDot >= 0) {
+    numeric =
+      lastComma > lastDot
+        ? numeric.replace(/\./g, "").replace(",", ".")
+        : numeric.replace(/,/g, "");
+  } else if (lastComma >= 0) {
+    numeric = numeric.replace(",", ".");
+  }
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(numeric)) return null;
+
+  const value = Number(numeric);
+  if (!Number.isFinite(value) || value < 0) return null;
+  if (!sourceUnit) return trimmed;
+  const unit = sourceUnit === "auto" ? (value < 10 ? "kg" : "gram") : sourceUnit;
+  const weightInKg = unit === "gram" ? value / 1000 : value;
+  return Number(weightInKg.toFixed(3))
+    .toFixed(3)
+    .replace(/\.?0+$/, "");
 }
 
 export function getSearchWindowCutoffIso(windowMonths: number, now = new Date()): string | null {
@@ -626,7 +660,7 @@ export function parseCsvIntoNormalizedPackages(
     | "warehouseLocation"
     | "columnMapping"
     | "syncStartDate"
-  >,
+  > & { weightUnit?: WeightUnit },
   effectiveSyncStartDate: string | null,
   syncedAt = new Date().toISOString(),
   now = new Date(),
@@ -730,7 +764,7 @@ export function parseCsvIntoNormalizedPackages(
       "Gudang Jastip";
     const rawStatus = indexes.status >= 0 ? (row[indexes.status] ?? "").trim() : "";
     const weightRaw = indexes.weight >= 0 ? (row[indexes.weight] ?? "").trim() : "";
-    // Source sheets mix kilograms and grams; retain the raw value until the client decides normalization.
+    const weightKg = normalizeWeightToKg(weightRaw, source.weightUnit);
     const priceRaw = indexes.price >= 0 ? (row[indexes.price] ?? "").trim() : "";
     const notesRaw = indexes.notes >= 0 ? (row[indexes.notes] ?? "").trim() : "";
     const normalizedDate = resolvedDate ?? (rawDate || null);
@@ -761,10 +795,10 @@ export function parseCsvIntoNormalizedPackages(
       status: statusResolved.status,
       arrivedAtDestination: statusResolved.arrivedAtDestination,
       pickedUp: statusResolved.pickedUp,
-      weight: weightRaw || null,
-      realWeight: weightRaw || null,
+      weight: weightKg,
+      realWeight: weightKg,
       volumeWeight: null,
-      billableWeight: weightRaw || null,
+      billableWeight: weightKg,
       price: priceRaw || null,
       notes: notesRaw || null,
       sourceId: source.id,

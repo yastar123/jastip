@@ -24,6 +24,7 @@ import {
   isOnOrAfterSyncStartDate,
   isWithinSearchWindow,
   normalizeDateIso,
+  normalizeWeightToKg,
   normalizePostgresPackageRow,
   parseDateWithoutYear,
   parseCsvIntoNormalizedPackages,
@@ -127,6 +128,38 @@ describe("Operational Admin Features & Security", () => {
 
     expect(resolvePackageStatus({ rawStatus: "SUDAH_DIAMBIL" }).status).toBe("Sudah Diambil");
     expect(resolvePackageStatus({ rawStatus: "BELUM_DIAMBIL" }).status).toBe("Belum Diambil");
+  });
+
+  it("normalizes configured Sheet weight units to kilograms while retaining the legacy unset value", () => {
+    expect(normalizeWeightToKg("275", "gram")).toBe("0.275");
+    expect(normalizeWeightToKg("0,098", "kg")).toBe("0.098");
+    expect(normalizeWeightToKg("0.5", "auto")).toBe("0.5");
+    expect(normalizeWeightToKg("650", "auto")).toBe("0.65");
+    expect(normalizeWeightToKg("not a weight", "kg")).toBeNull();
+
+    const parseWeight = (weight: string, weightUnit?: "gram" | "kg" | "auto") =>
+      parseCsvIntoNormalizedPackages(
+        `No Resi,Berat\nWEIGHT-1,"${weight}"`,
+        {
+          id: "weight-source",
+          name: "Weight Source",
+          sourceType: "google_sheets_csv",
+          serviceType: "Jastip Pelni",
+          warehouseLocation: "Surabaya",
+          columnMapping: {},
+          syncStartDate: null,
+          ...(weightUnit ? { weightUnit } : {}),
+        },
+        null,
+      ).packages[0];
+
+    expect(parseWeight("275", "gram")?.weight).toBe("0.275");
+    expect(parseWeight("0,098", "kg")?.weight).toBe("0.098");
+    expect(parseWeight("0.5", "auto")?.weight).toBe("0.5");
+    expect(parseWeight("650", "auto")?.weight).toBe("0.65");
+    expect(parseWeight("275")?.weight).toBe("275");
+    expect(parseWeight("2 kg")?.weight).toBe("2 kg");
+    expect(parseWeight("not a weight")?.weight).toBeNull();
   });
 
   it("detects Manokwari and Surabaya sheet headers without mistaking Nama Jastip for a customer", () => {
@@ -1162,12 +1195,27 @@ describe("Operational Admin Features & Security", () => {
 
   it("records audit logs for data source mutations and PDF exports with masked secrets", async () => {
     const owner = { email: "owner@jastip.com", name: "Owner", role: "OWNER" as const };
+    const invalidUnit = await handleCreateDataSource(
+      {
+        name: "Invalid Unit Source",
+        serviceType: "Jastip Pelni",
+        warehouseLocation: "Surabaya",
+        sourceType: "apps_script",
+        weightUnit: "pounds",
+        sourceUrl: "https://script.google.com/macros/s/AKfycbTestUrl/exec",
+      },
+      owner,
+      "203.0.113.10",
+    );
+    expect(invalidUnit.status).toBe(400);
+
     const createRes = await handleCreateDataSource(
       {
         name: "Pelni Surabaya Test",
         serviceType: "Jastip Pelni",
         warehouseLocation: "Surabaya",
         sourceType: "apps_script",
+        weightUnit: "gram",
         sourceUrl: "https://script.google.com/macros/s/AKfycbTestUrl/exec",
         secretToken: "super-secret-apps-script-token",
       },
@@ -1175,6 +1223,10 @@ describe("Operational Admin Features & Security", () => {
       "203.0.113.10",
     );
     expect(createRes.status).toBe(201);
+    expect(createRes.payload).toMatchObject({
+      success: true,
+      data: { weightUnit: "gram" },
+    });
 
     const admin = { email: "staff@jastip.com", name: "Staff", role: "ADMIN" as const };
     const exportRes = await handleExportAuditLog(

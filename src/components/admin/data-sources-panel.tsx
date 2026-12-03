@@ -38,6 +38,7 @@ type FormState = {
   serviceType: string;
   warehouseLocation: string;
   sourceType: DataSourceType;
+  weightUnit: "gram" | "kg" | "auto";
   sourceUrl: string;
   spreadsheetId: string;
   sheetGid: string;
@@ -53,6 +54,7 @@ const EMPTY_FORM: FormState = {
   serviceType: "Jastip Pelni",
   warehouseLocation: "Surabaya",
   sourceType: "google_sheets_csv",
+  weightUnit: "kg",
   sourceUrl: "",
   spreadsheetId: "",
   sheetGid: "",
@@ -184,6 +186,7 @@ export function DataSourcesPanel() {
         serviceType: form.serviceType,
         warehouseLocation: form.warehouseLocation,
         sourceType: form.sourceType,
+        weightUnit: form.weightUnit,
         sourceUrl: form.sourceUrl,
         spreadsheetId: form.spreadsheetId,
         sheetGid: form.sheetGid,
@@ -338,6 +341,7 @@ export function DataSourcesPanel() {
       serviceType: source.serviceType,
       warehouseLocation: source.warehouseLocation,
       sourceType: source.sourceType,
+      weightUnit: source.weightUnit ?? "kg",
       sourceUrl: source.sourceUrl,
       spreadsheetId: source.spreadsheetId,
       sheetGid: source.sheetGid,
@@ -517,6 +521,29 @@ export function DataSourcesPanel() {
                 placeholder="Jakarta / Surabaya / Makassar / Manokwari"
                 className="mt-1.5 w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ring"
               />
+            </div>
+            <div>
+              <label className="text-xs font-bold uppercase text-muted-foreground">
+                Satuan Berat
+              </label>
+              <select
+                value={editingForm.weightUnit}
+                onChange={(e) =>
+                  setEditingForm({
+                    ...editingForm,
+                    weightUnit: e.target.value as FormState["weightUnit"],
+                  })
+                }
+                className="mt-1.5 w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ring"
+              >
+                <option value="gram">Gram</option>
+                <option value="kg">Kg</option>
+                <option value="auto">Otomatis (&lt; 10 kg, selain itu gram)</option>
+              </select>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Satuan ini dipakai untuk mengubah berat ke kg saat sinkron. Sinkron ulang sumber
+                yang cache-nya sudah ada agar berat lama ikut dikonversi.
+              </p>
             </div>
           </div>
 
@@ -715,8 +742,9 @@ export function DataSourcesPanel() {
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      {source.serviceType} · Gudang {source.warehouseLocation} · Tipe:{" "}
-                      <span className="font-mono">{source.sourceType}</span>
+                      {source.serviceType} · Gudang {source.warehouseLocation} · Berat:{" "}
+                      {source.weightUnit === "auto" ? "Otomatis" : (source.weightUnit ?? "kg")} ·{" "}
+                      Tipe: <span className="font-mono">{source.sourceType}</span>
                       {source.hasSecretToken && (
                         <>
                           {" "}

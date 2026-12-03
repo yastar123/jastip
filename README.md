@@ -115,12 +115,18 @@ Unpicked packages are never hidden by the search window, while picked-up package
 outside it are filtered. The placeholder resis `PRIBADI`, `GOJEK`,
 `RESI TIDAK JELAS`, `TIDAK JELAS`, and `-` are skipped. `Nama Jastip` is not a
 customer-name column; the supported customer columns are `Penerima` and
-`Nama Konsumen`. `No.` is not unique. Weight is kept as entered because the
-source values mix kilograms and grams; normalization is pending a client decision.
-The current package model does not store the vessel-name column. Pesawat is not
-configured until access is available.
+`Nama Konsumen`. `No.` is not unique. Configure the weight unit per source as
+Gram, Kg, or Otomatis in Owner settings. Otomatis treats values below 10 as kg
+and other values as grams; sync converts values to kg with up to 3 decimals.
+Set the Surabaya `ANGGUN` and `AGJT` sources to Gram because their weight column
+is in grams. For mixed Manokwari values, set `JASTIP ANGGUN` to Otomatis.
+Existing sources default to kg to preserve their current behavior. After
+deployment, the Owner should sync each source once (or wait for the scheduler)
+to convert existing cached rows. The current package model does not store the
+vessel-name column. Pesawat is not configured until access is available.
 
-Every synced CSV-sheet row is **Dalam Perjalanan**. Public results from the
+Synced Sheet rows show **Sudah Diterima di Gudang** in the admin; public tracking
+still shows **Dalam Perjalanan**. Public results from the
 tracking database take precedence when the same resi is present there; names,
 weight, and shipping cost remain hidden for packages that have not arrived.
 
