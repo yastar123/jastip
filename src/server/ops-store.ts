@@ -757,8 +757,18 @@ type CachedPackageQuery = (
   values: string[],
 ) => Promise<{ rows: Array<Record<string, unknown>> }>;
 
-function mapCachedPackageRow(row: Record<string, unknown>): NormalizedPackage {
+function normalizeCachedPackageStatus(pkg: NormalizedPackage): NormalizedPackage {
+  if (pkg.sourceType !== "google_sheets_csv" && pkg.sourceType !== "google_drive") return pkg;
   return {
+    ...pkg,
+    status: "Sudah Diterima di Gudang",
+    arrivedAtDestination: false,
+    pickedUp: false,
+  };
+}
+
+function mapCachedPackageRow(row: Record<string, unknown>): NormalizedPackage {
+  return normalizeCachedPackageStatus({
     id: String(row.id),
     resi: String(row.resi),
     customerName: String(row.customer_name ?? ""),
@@ -783,7 +793,7 @@ function mapCachedPackageRow(row: Record<string, unknown>): NormalizedPackage {
     syncedAt: row.synced_at
       ? new Date(String(row.synced_at)).toISOString()
       : new Date().toISOString(),
-  };
+  });
 }
 
 async function findCachedPackages(
@@ -821,9 +831,9 @@ async function findCachedPackages(
       .filter((source) => source.isActive && !source.isArchived)
       .map((source) => source.id),
   );
-  return inMemoryOpsStore.packageCache.filter(
-    (pkg) => activeSources.has(pkg.sourceId) && matchesInMemory(pkg),
-  );
+  return inMemoryOpsStore.packageCache
+    .filter((pkg) => activeSources.has(pkg.sourceId) && matchesInMemory(pkg))
+    .map(normalizeCachedPackageStatus);
 }
 
 export async function listCachedPackages(): Promise<NormalizedPackage[]> {
@@ -859,6 +869,34 @@ export async function findCachedPackagesByName(
     (pkg) => pkg.customerName.trim().replace(/\s+/g, " ").toLowerCase() === normalizedName,
     queryOverride,
   );
+}
+
+export async function findCachedPackagesForAdmin(filters: {
+  from?: string;
+  to?: string;
+}): Promise<NormalizedPackage[]> {
+  const clauses: string[] = [];
+  const values: string[] = [];
+  if (filters.from) {
+    values.push(filters.from);
+    clauses.push(
+      `(pc.warehouse_arrived_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND pc.warehouse_arrived_at >= $${values.length})`,
+    );
+  }
+  if (filters.to) {
+    values.push(filters.to);
+    clauses.push(
+      `(pc.warehouse_arrived_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND pc.warehouse_arrived_at <= $${values.length})`,
+    );
+  }
+  const whereSql = clauses.length ? clauses.join(" AND ") : "TRUE";
+  const matchesInMemory = (pkg: NormalizedPackage) => {
+    const date = pkg.warehouseArrivedAt?.slice(0, 10) ?? "";
+    if (filters.from && (!date || date < filters.from)) return false;
+    if (filters.to && (!date || date > filters.to)) return false;
+    return true;
+  };
+  return findCachedPackages(whereSql, values, matchesInMemory);
 }
 
 export async function appendAuditLog(entry: {

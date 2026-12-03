@@ -34,6 +34,7 @@ import {
   syncDataSourceById,
   unifiedPublicSearchByName,
   unifiedPublicSearchByResi,
+  toPublicTrackingResult,
 } from "@/server/package-service";
 import { type PublicPackageQuery, type PublicPackageRow } from "@/server/db";
 import {
@@ -83,7 +84,7 @@ describe("Operational Admin Features & Security", () => {
       warehouseLocation: "Surabaya",
       warehouseArrivedAt: "2026-11-05",
       serviceType: "Jastip Pelni",
-      status: "Dalam Perjalanan",
+      status: "Sudah Diterima di Gudang",
       arrivedAtDestination: false,
       weight: "12.5",
       notes: "Kardus besar",
@@ -92,7 +93,7 @@ describe("Operational Admin Features & Security", () => {
     expect(parsed.packages[1]).toMatchObject({
       resi: "PLNSBY-1002",
       warehouseArrivedAt: "2026-11-06",
-      status: "Dalam Perjalanan",
+      status: "Sudah Diterima di Gudang",
     });
 
     const pgNormalized = normalizePostgresPackageRow(
@@ -605,8 +606,16 @@ describe("Operational Admin Features & Security", () => {
     resetOpsStoreForTest([activePackage, inactivePackage]);
     registerOpsPoolResolver(() => null, false);
 
-    await expect(findCachedPackagesByResi(" cache-001 ")).resolves.toEqual([activePackage]);
-    await expect(findCachedPackagesByName("  budi santoso ")).resolves.toEqual([activePackage]);
+    const normalizedActivePackage = {
+      ...activePackage,
+      status: "Sudah Diterima di Gudang" as const,
+    };
+    await expect(findCachedPackagesByResi(" cache-001 ")).resolves.toEqual([
+      normalizedActivePackage,
+    ]);
+    await expect(findCachedPackagesByName("  budi santoso ")).resolves.toEqual([
+      normalizedActivePackage,
+    ]);
     await expect(findCachedPackagesByResi("CACHE-002")).resolves.toEqual([]);
 
     const row = {
@@ -650,6 +659,109 @@ describe("Operational Admin Features & Security", () => {
     await expect(findCachedPackagesByName("dewi putri", query)).resolves.toMatchObject([
       { resi: "DB-001", customerName: "Dewi Putri" },
     ]);
+  });
+
+  it("includes active Sheet cache packages in admin filters while preserving public privacy and DB priority", async () => {
+    const cachedPackage: NormalizedPackage = {
+      id: "cache:sheet-1",
+      resi: "SHEET-001",
+      customerName: "Pelanggan Sheet",
+      packageNumber: null,
+      serviceType: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      warehouseLocation: "Surabaya",
+      warehouseArrivedAt: "2026-12-02",
+      lastUpdated: "2026-12-02",
+      status: "Dalam Perjalanan",
+      arrivedAtDestination: false,
+      pickedUp: false,
+      weight: "2 kg",
+      realWeight: "2 kg",
+      volumeWeight: "3 kg",
+      billableWeight: "3 kg",
+      price: null,
+      notes: null,
+      sourceId: "gs-pelni-surabaya",
+      sourceName: "Jastip Pelni Surabaya",
+      sourceType: "google_sheets_csv",
+      syncedAt: "2026-12-03T00:00:00.000Z",
+    };
+    const cachedDuplicate: NormalizedPackage = {
+      ...cachedPackage,
+      id: "cache:duplicate",
+      resi: "DB-001",
+    };
+    resetOpsStoreForTest([cachedPackage, cachedDuplicate]);
+    registerOpsPoolResolver(() => null, false);
+
+    const emptyDatabase: PublicPackageQuery = async () => ({ rows: [] });
+    const filtered = await filterPackagesForAdmin(
+      {
+        warehouse: "Surabaya",
+        status: "Sudah Diterima di Gudang",
+        from: "2026-12-02",
+        to: "2026-12-03",
+      },
+      emptyDatabase,
+    );
+    expect(filtered.packages.map((pkg) => pkg.resi)).toEqual(["SHEET-001", "DB-001"]);
+    expect(filtered.availableServices).toContain("Jastip Pelni");
+    expect(filtered.availableWarehouses).toContain("Surabaya");
+
+    const arrivedInManokwari = await filterPackagesForAdmin(
+      { status: "Tiba di Manokwari" },
+      emptyDatabase,
+    );
+    expect(arrivedInManokwari.packages).toEqual([]);
+
+    const dbRow: PublicPackageRow = {
+      record_id: "db-1",
+      resi: "db-001",
+      customer_name: "Pelanggan Database",
+      package_number: null,
+      package_date: "2026-12-02",
+      last_updated: "2026-12-03",
+      service_type: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      last_location: "Manokwari",
+      real_weight: "1",
+      volume_weight: null,
+      billable_weight: "1",
+      total_shipping: "25000",
+      all_picked_up: false,
+      arrived_at_destination: true,
+    };
+    const databaseQuery: PublicPackageQuery = async () => ({ rows: [dbRow] });
+    const search = await searchPackagesForAdmin(
+      "DB-001",
+      { includeAllHistory: true },
+      databaseQuery,
+    );
+    expect(search.results).toHaveLength(1);
+    expect(search.results[0]?.sourceType).toBe("postgres_tracking");
+    expect(search.results[0]?.customerName).toBe("Pelanggan Database");
+
+    const publicResult = toPublicTrackingResult(cachedPackage);
+    expect(publicResult).toEqual({
+      resi: "SHEET-001",
+      customerName: null,
+      packageNumber: null,
+      packageDate: "2026-12-02",
+      lastUpdated: "2026-12-02",
+      serviceType: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      lastLocation: "Gudang Jastip / Dalam Perjalanan ke Manokwari",
+      realWeight: null,
+      volumeWeight: null,
+      billableWeight: null,
+      totalShipping: null,
+      arrivedAtDestination: false,
+      pickedUp: false,
+      status: "Dalam Perjalanan",
+    });
+    await expect(unifiedPublicSearchByResi("SHEET-001", emptyDatabase)).resolves.toEqual(
+      publicResult,
+    );
   });
 
   it("writes package cache in batches and rolls back a failed replacement", async () => {

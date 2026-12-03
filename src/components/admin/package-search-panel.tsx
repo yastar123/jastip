@@ -123,7 +123,7 @@ export function PackageSearchPanel() {
           <h1 className="text-2xl font-extrabold tracking-tight">Cari Paket (Data Lengkap)</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Cari cepat berdasarkan nomor resi untuk menjawab pertanyaan konsumen di WhatsApp. Semua
-            detail diambil langsung dari database tracking.
+            hasil menggabungkan database tracking dan Sheet aktif.
           </p>
         </div>
         {data?.lastSyncedAt && (

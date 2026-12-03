@@ -267,7 +267,7 @@ export function PackageExportPanel() {
           <h1 className="text-2xl font-extrabold tracking-tight">Daftar & Export Paket</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Filter daftar paket berdasarkan layanan dan tanggal tiba di gudang, lalu ekspor laporan
-            PDF rapi ukuran A4. Data dibaca langsung dari database tracking.
+            PDF rapi ukuran A4. Hasil menggabungkan database tracking dan Sheet aktif.
           </p>
         </div>
         {data?.lastSyncedAt && (

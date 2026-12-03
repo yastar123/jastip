@@ -23,6 +23,7 @@ import {
   getOperationalSettings,
   findCachedPackagesByName,
   findCachedPackagesByResi,
+  findCachedPackagesForAdmin,
   listCachedPackages,
   listStoredDataSources,
   replacePackagesForSource,
@@ -735,9 +736,9 @@ export function parseCsvIntoNormalizedPackages(
     const normalizedDate = resolvedDate ?? (rawDate || null);
 
     const statusResolved =
-      source.sourceType === "google_sheets_csv"
+      source.sourceType === "google_sheets_csv" || source.sourceType === "google_drive"
         ? {
-            status: "Dalam Perjalanan" as const,
+            status: "Sudah Diterima di Gudang" as const,
             arrivedAtDestination: false,
             pickedUp: false,
           }
@@ -1153,7 +1154,13 @@ export async function searchPackagesForAdmin(
     };
   }
 
-  const allMatches = await queryPostgresNormalizedPackages("resi", trimmed, queryOverride);
+  const databaseMatches = await queryPostgresNormalizedPackages("resi", trimmed, queryOverride);
+  const cachedMatches = await findCachedPackagesByResi(trimmed);
+  const databaseResis = new Set(databaseMatches.map((pkg) => pkg.resi.trim().toUpperCase()));
+  const allMatches = [
+    ...databaseMatches,
+    ...cachedMatches.filter((pkg) => !databaseResis.has(pkg.resi.trim().toUpperCase())),
+  ];
   const filteredMatches = includeAllHistory
     ? allMatches
     : allMatches.filter((pkg) => isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths));
@@ -1184,7 +1191,16 @@ export async function filterPackagesForAdmin(
   });
   const cms = await getCMSData();
   const now = new Date().toISOString();
-  const packages = rows.map((row) => normalizePostgresPackageRow(row, cms.services, now));
+  const databasePackages = rows.map((row) => normalizePostgresPackageRow(row, cms.services, now));
+  const databaseResis = new Set(databasePackages.map((pkg) => pkg.resi.trim().toUpperCase()));
+  const cachedPackages = await findCachedPackagesForAdmin({
+    from: normalizeDateIso(query.from) ?? undefined,
+    to: normalizeDateIso(query.to) ?? undefined,
+  });
+  const packages = [
+    ...databasePackages,
+    ...cachedPackages.filter((pkg) => !databaseResis.has(pkg.resi.trim().toUpperCase())),
+  ];
 
   const availableServices = Array.from(
     new Set(packages.map((pkg) => pkg.serviceType).filter(Boolean)),
@@ -1293,24 +1309,22 @@ export async function unifiedPublicSearchByName(
   const databaseResults = dbPackages.map(toPublicTrackingResult);
   const knownResis = new Set(databaseRows.map((row) => row.resi.trim().toUpperCase()));
 
-  // Include synced active cache packages matching exact customer name (only when no queryOverride test mock is supplied)
+  // Include active cache packages in addition to the tracking database results.
   const cacheResults: PublicTrackingResult[] = [];
-  if (!queryOverride) {
-    const cached = await findCachedPackagesByName(normalizedTargetName);
-    for (const pkg of cached) {
+  const cached = await findCachedPackagesByName(normalizedTargetName);
+  for (const pkg of cached) {
+    if (
+      pkg.customerName.trim().replace(/\s+/g, " ").toLowerCase() === normalizedTargetName &&
+      !knownResis.has(pkg.resi.trim().toUpperCase())
+    ) {
       if (
-        pkg.customerName.trim().replace(/\s+/g, " ").toLowerCase() === normalizedTargetName &&
-        !knownResis.has(pkg.resi.trim().toUpperCase())
+        settings.applySearchWindowToPublic &&
+        !isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths)
       ) {
-        if (
-          settings.applySearchWindowToPublic &&
-          !isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths)
-        ) {
-          continue;
-        }
-        knownResis.add(pkg.resi.trim().toUpperCase());
-        cacheResults.push(toPublicTrackingResult(pkg));
+        continue;
       }
+      knownResis.add(pkg.resi.trim().toUpperCase());
+      cacheResults.push(toPublicTrackingResult(pkg));
     }
   }
 
@@ -1374,22 +1388,19 @@ export async function unifiedPublicSearchByResi(
   // Keep privacy invariant: never expose ambiguous multi-customer resi to public
   if (rows.length > 1) return null;
 
-  // Check synced active cache (only when not running mocked queryOverride unit tests)
-  if (!queryOverride) {
-    const cached = await findCachedPackagesByResi(normalizedResi);
-    const distinctCustomers = new Set(
-      cached.map((p) => p.customerName.trim().toLowerCase()).filter(Boolean),
-    );
-    if (cached.length >= 1 && distinctCustomers.size <= 1) {
-      const pkg = cached[0]!;
-      if (
-        !settings.applySearchWindowToPublic ||
-        isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths)
-      ) {
-        return toPublicTrackingResult(pkg);
-      }
-      return null;
+  const cached = await findCachedPackagesByResi(normalizedResi);
+  const distinctCustomers = new Set(
+    cached.map((p) => p.customerName.trim().toLowerCase()).filter(Boolean),
+  );
+  if (cached.length >= 1 && distinctCustomers.size <= 1) {
+    const pkg = cached[0]!;
+    if (
+      !settings.applySearchWindowToPublic ||
+      isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths)
+    ) {
+      return toPublicTrackingResult(pkg);
     }
+    return null;
   }
 
   const foundInSheet = await sheetLookupOverride(resi);
