@@ -122,7 +122,7 @@ export type PublicPackageRow = {
 
 export type PublicPackageQuery = (
   text: string,
-  values: string[],
+  values: unknown[],
 ) => Promise<{ rows: PublicPackageRow[] }>;
 
 export function resolveServiceRoute(
@@ -139,8 +139,9 @@ export function resolveServiceRoute(
 }
 
 export async function queryPublicPackages(
-  filter: "name" | "resi" | "all" | "adminIdentifierExact" | "adminIdentifierSuffix",
-  value: string,
+  filter:
+    "name" | "resi" | "all" | "adminIdentifierExact" | "adminIdentifierSuffix" | "adminGroupIds",
+  value: string | number[],
   queryOverride?: PublicPackageQuery,
   options: { includeInternalShipping?: boolean } = {},
 ): Promise<PublicPackageRow[]> {
@@ -156,21 +157,23 @@ export async function queryPublicPackages(
   const filterSql =
     filter === "all"
       ? "TRUE"
-      : filter === "name"
-        ? `LOWER(BTRIM(COALESCE(
+      : filter === "adminGroupIds"
+        ? "id = ANY($1::int[])"
+        : filter === "name"
+          ? `LOWER(BTRIM(COALESCE(
            NULLIF(to_jsonb(packages)->>'customer_name', ''),
            NULLIF(to_jsonb(packages)->>'nama_konsumen', ''),
            NULLIF(to_jsonb(packages)->>'nama_pelanggan', ''),
            NULLIF(to_jsonb(packages)->>'nama', '')
          ))) = LOWER(BTRIM($1))`
-        : filter === "adminIdentifierExact"
-          ? `UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'resi_number', ''))) = UPPER(BTRIM($1))
+          : filter === "adminIdentifierExact"
+            ? `UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'resi_number', ''))) = UPPER(BTRIM($1))
              OR UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'barcode', ''))) = UPPER(BTRIM($1))
              OR UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'package_number', ''))) = UPPER(BTRIM($1))`
-          : filter === "adminIdentifierSuffix"
-            ? `RIGHT(UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'resi_number', ''))), CHAR_LENGTH($1)) = UPPER(BTRIM($1))
+            : filter === "adminIdentifierSuffix"
+              ? `RIGHT(UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'resi_number', ''))), CHAR_LENGTH($1)) = UPPER(BTRIM($1))
                OR RIGHT(UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'barcode', ''))), CHAR_LENGTH($1)) = UPPER(BTRIM($1))`
-            : `UPPER(BTRIM(COALESCE(
+              : `UPPER(BTRIM(COALESCE(
            NULLIF(to_jsonb(packages)->>'resi_number', ''),
            NULLIF(to_jsonb(packages)->>'barcode_number', ''),
            NULLIF(to_jsonb(packages)->>'barcode', ''),
@@ -353,8 +356,12 @@ export async function queryPublicPackages(
      )
      SELECT
        MIN(record_id) AS record_id,
-       MIN(resi) AS resi,
-       MIN(customer_name) AS customer_name,
+       ${
+         filter === "adminGroupIds"
+           ? "COALESCE(MIN(resi), CONCAT('ID-', MIN(record_id)))"
+           : "MIN(resi)"
+       } AS resi,
+       ${filter === "adminGroupIds" ? "COALESCE(MIN(customer_name), '')" : "MIN(customer_name)"} AS customer_name,
        MIN(package_number) AS package_number,
        MIN(package_date) AS package_date,
        MAX(last_updated) AS last_updated,
@@ -372,9 +379,19 @@ export async function queryPublicPackages(
          ELSE NULL
        END AS total_shipping
      FROM public_package_rows
-     GROUP BY ${filter === "all" ? "resi_key, customer_key, record_id" : "resi_key, customer_key"}
+     GROUP BY ${
+       filter === "all"
+         ? "resi_key, customer_key, record_id"
+         : filter === "adminGroupIds"
+           ? "record_id, resi_key"
+           : "resi_key, customer_key"
+     }
      ORDER BY MAX(last_updated) DESC NULLS LAST, resi_key`,
-    filter === "all" ? [] : [value.trim()],
+    filter === "all"
+      ? []
+      : filter === "adminGroupIds"
+        ? [value]
+        : [typeof value === "string" ? value.trim() : value.join(",")],
   );
   return result.rows;
 }

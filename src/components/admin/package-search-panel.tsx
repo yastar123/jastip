@@ -27,7 +27,14 @@ type AdminSearchApiResponse = {
   success: boolean;
   data?: {
     results: NormalizedPackage[];
-    matchType: "exact" | "suffix";
+    matchType: "exact" | "suffix" | "group";
+    message?: string;
+    groupInfo?: {
+      requestedCount: number;
+      foundCount: number;
+      missingIds: number[];
+      truncated: boolean;
+    };
     isAmbiguous: boolean;
     distinctCustomers: string[];
     windowMonths: number;
@@ -78,6 +85,15 @@ function getStatusClasses(status: AdminPackageStatus): string {
   }
 }
 
+function mostCommonValue(values: string[]): string {
+  const counts = new Map<string, number>();
+  for (const value of values) {
+    const normalized = value.trim();
+    if (normalized) counts.set(normalized, (counts.get(normalized) ?? 0) + 1);
+  }
+  return Array.from(counts.entries()).sort((first, second) => second[1] - first[1])[0]?.[0] ?? "-";
+}
+
 export function PackageSearchPanel() {
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -120,6 +136,10 @@ export function PackageSearchPanel() {
       return json.data;
     },
   });
+  const groupCustomerName =
+    data?.matchType === "group" ? mostCommonValue(data.results.map((pkg) => pkg.customerName)) : "";
+  const groupServiceType =
+    data?.matchType === "group" ? mostCommonValue(data.results.map((pkg) => pkg.serviceType)) : "";
 
   useEffect(() => {
     if (!isFetching && (data || error)) {
@@ -391,12 +411,40 @@ export function PackageSearchPanel() {
       {debouncedResi && !isFetching && !error && data && data.results.length === 0 && (
         <div className="flex min-h-[240px] flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card px-6 py-10 text-center">
           <Package className="size-10 text-muted-foreground/60" />
-          <h2 className="mt-4 text-base font-extrabold">Resi Tidak Ditemukan</h2>
+          <h2 className="mt-4 text-base font-extrabold">
+            {data.matchType === "group"
+              ? data.groupInfo?.foundCount === 0
+                ? "Paket dalam Grup Tidak Ditemukan"
+                : "Paket Grup di Luar Rentang"
+              : "Resi Tidak Ditemukan"}
+          </h2>
           <p className="mt-1 max-w-md text-sm text-muted-foreground">
-            Nomor resi <span className="font-mono font-bold text-foreground">{debouncedResi}</span>{" "}
-            tidak ditemukan dalam data{" "}
-            {includeAllHistory ? "seluruh riwayat." : `${data.windowMonths} bulan terakhir.`}
+            {data.matchType === "group" ? (
+              data.groupInfo?.foundCount === 0 ? (
+                (data.message ?? "Paket dalam grup ini tidak ditemukan di database tracking.")
+              ) : (
+                "Paket ditemukan di database tracking, tetapi tidak termasuk dalam jendela pencarian."
+              )
+            ) : (
+              <>
+                Nomor resi{" "}
+                <span className="font-mono font-bold text-foreground">{debouncedResi}</span> tidak
+                ditemukan dalam data{" "}
+                {includeAllHistory ? "seluruh riwayat." : `${data.windowMonths} bulan terakhir.`}
+              </>
+            )}
           </p>
+          {data.matchType === "group" && !!data.groupInfo?.missingIds.length && (
+            <p className="mt-2 text-sm font-semibold text-amber-800 dark:text-amber-200">
+              {data.groupInfo.missingIds.length} dari {data.groupInfo.requestedCount} paket dalam
+              grup tidak ditemukan
+            </p>
+          )}
+          {data.matchType === "group" && data.groupInfo?.truncated && (
+            <p className="mt-2 text-sm font-semibold text-amber-800 dark:text-amber-200">
+              Kode grup memuat lebih dari 200 ID; hanya 200 ID pertama diproses.
+            </p>
+          )}
           {data.excludedByWindowCount > 0 && !includeAllHistory && (
             <button
               type="button"
@@ -411,6 +459,30 @@ export function PackageSearchPanel() {
 
       {debouncedResi && !isFetching && !error && data && data.results.length > 0 && (
         <div className="space-y-4">
+          {data.matchType === "group" && (
+            <div className="space-y-2">
+              <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-sm font-bold text-foreground">
+                Grup: {data.results.length} paket · {groupCustomerName} · {groupServiceType}
+              </div>
+              {!!data.groupInfo?.missingIds.length && (
+                <p
+                  role="status"
+                  className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+                >
+                  {data.groupInfo.missingIds.length} dari {data.groupInfo.requestedCount} paket
+                  dalam grup tidak ditemukan
+                </p>
+              )}
+              {data.groupInfo?.truncated && (
+                <p
+                  role="status"
+                  className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+                >
+                  Kode grup memuat lebih dari 200 ID; hanya 200 ID pertama diproses.
+                </p>
+              )}
+            </div>
+          )}
           {data.matchType === "suffix" && (
             <div className="rounded-xl border border-sky-300 bg-sky-50 px-4 py-3 text-sm font-bold text-sky-950 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200">
               Cocok berdasarkan 5 karakter terakhir

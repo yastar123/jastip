@@ -51,6 +51,7 @@ const apiResponse = {
     lastSyncedAt: null,
   },
 };
+let activeApiResponse: unknown = apiResponse;
 
 let roots: Array<{ root: Root; container: HTMLDivElement }> = [];
 let mediaDescriptor: PropertyDescriptor | undefined;
@@ -105,6 +106,7 @@ function emitBarcode(code: string) {
 describe("admin barcode search inputs", () => {
   beforeEach(() => {
     roots = [];
+    activeApiResponse = apiResponse;
     localStorage.clear();
     zxingState.videoCallback = null;
     zxingState.stopControls.mockReset();
@@ -129,11 +131,13 @@ describe("admin barcode search inputs", () => {
       configurable: true,
       value: vi.fn().mockResolvedValue(undefined),
     });
-    fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify(apiResponse), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
+    fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(activeApiResponse), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
     );
     vi.stubGlobal("fetch", fetchMock);
   });
@@ -163,6 +167,7 @@ describe("admin barcode search inputs", () => {
       video: { facingMode: { ideal: "environment" } },
       audio: false,
     });
+
     await act(async () => {
       emitBarcode(" ab123\r\n");
     });
@@ -182,6 +187,59 @@ describe("admin barcode search inputs", () => {
     expect(
       new URL(String(fetchMock.mock.calls[1]?.[0]), location.href).searchParams.get("resi"),
     ).toBe("XY789");
+  });
+
+  it("renders group search summary and missing-ID warning", async () => {
+    const makePackage = (id: string, customerName: string) => ({
+      id,
+      resi: `GROUP-${id}`,
+      customerName,
+      packageNumber: null,
+      serviceType: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      warehouseLocation: "Surabaya",
+      warehouseArrivedAt: "2026-12-02",
+      lastUpdated: "2026-12-03",
+      status: "Sudah Diterima di Gudang",
+      arrivedAtDestination: false,
+      pickedUp: false,
+      weight: null,
+      realWeight: null,
+      volumeWeight: null,
+      billableWeight: null,
+      price: null,
+      notes: null,
+      sourceId: "tracking",
+      sourceName: "Tracking",
+      sourceType: "postgres_tracking",
+      syncedAt: "2026-12-03T00:00:00.000Z",
+    });
+    activeApiResponse = {
+      success: true,
+      data: {
+        ...apiResponse.data,
+        results: [makePackage("1", "Anya Putri"), makePackage("2", "Anya Putri")],
+        matchType: "group",
+        groupInfo: {
+          requestedCount: 3,
+          foundCount: 2,
+          missingIds: [3],
+          truncated: false,
+        },
+      },
+    };
+    const container = renderPanel();
+    const input = container.querySelector("input[type='text']") as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, "JAJ-GRUP-1-2-3");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+
+    await waitForCondition(() => container.textContent?.includes("Grup: 2 paket") ?? false);
+    expect(container.textContent).toContain("Grup: 2 paket · Anya Putri · Jastip Pelni");
+    expect(container.textContent).toContain("1 dari 3 paket dalam grup tidak ditemukan");
   });
 
   it("ignores duplicate camera reads within 1.5 seconds and stops the camera on close", async () => {

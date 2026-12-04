@@ -36,7 +36,7 @@ describe("public package tracking", () => {
   });
 
   it("returns full details for arrived exact-name matches but redacts packages in transit", async () => {
-    const query = vi.fn(async (_text: string, _values: string[]) => ({
+    const query = vi.fn(async (_text: string, _values: unknown[]) => ({
       rows: [
         makeRow(),
         makeRow({
@@ -81,7 +81,7 @@ describe("public package tracking", () => {
   });
 
   it("returns full price, weight, name, and pickup state by resi only after arrival", async () => {
-    const query = vi.fn(async (_text: string, _values: string[]) => ({ rows: [makeRow()] }));
+    const query = vi.fn(async (_text: string, _values: unknown[]) => ({ rows: [makeRow()] }));
 
     const result = await findPublicPackageByResi("JAJ-001", query);
 
@@ -104,7 +104,7 @@ describe("public package tracking", () => {
   });
 
   it("redacts name, price, and weight by resi while the package is in transit", async () => {
-    const query = vi.fn(async (_text: string, _values: string[]) => ({
+    const query = vi.fn(async (_text: string, _values: unknown[]) => ({
       rows: [
         makeRow({
           arrived_at_destination: false,
@@ -130,7 +130,7 @@ describe("public package tracking", () => {
   });
 
   it("treats a picked-up package as arrived even if verification status is stale", async () => {
-    const query = vi.fn(async (_text: string, _values: string[]) => ({
+    const query = vi.fn(async (_text: string, _values: unknown[]) => ({
       rows: [
         makeRow({
           all_picked_up: true,
@@ -168,7 +168,7 @@ describe("public package tracking", () => {
   });
 
   it("uses the Google Sheet as the in-transit source when a resi is not in tracking", async () => {
-    const query = vi.fn(async (_text: string, _values: string[]) => ({ rows: [] }));
+    const query = vi.fn(async (_text: string, _values: unknown[]) => ({ rows: [] }));
     const sheetLookup = vi.fn(async () => true);
 
     const result = await findPublicPackageByResi("JAJ-001", query, sheetLookup);
@@ -186,7 +186,7 @@ describe("public package tracking", () => {
   });
 
   it("uses verified tracking data before the Google Sheet", async () => {
-    const query = vi.fn(async (_text: string, _values: string[]) => ({ rows: [makeRow()] }));
+    const query = vi.fn(async (_text: string, _values: unknown[]) => ({ rows: [makeRow()] }));
     const sheetLookup = vi.fn(async () => true);
 
     const result = await findPublicPackageByResi("JAJ-001", query, sheetLookup);
@@ -196,7 +196,7 @@ describe("public package tracking", () => {
   });
 
   it("does not return an ambiguous resi shared by different customers", async () => {
-    const query = vi.fn(async (_text: string, _values: string[]) => ({
+    const query = vi.fn(async (_text: string, _values: unknown[]) => ({
       rows: [makeRow(), makeRow({ customer_name: "Customer Lain" })],
     }));
 
@@ -204,7 +204,7 @@ describe("public package tracking", () => {
   });
 
   it("returns no package for an unmatched name or resi", async () => {
-    const noRows = vi.fn(async (_text: string, _values: string[]) => ({ rows: [] }));
+    const noRows = vi.fn(async (_text: string, _values: unknown[]) => ({ rows: [] }));
 
     await expect(findPublicPackagesByName("Nama Tidak Ada", noRows)).resolves.toEqual([]);
     await expect(findPublicPackageByResi("UNKNOWN", noRows, async () => false)).resolves.toBeNull();
@@ -213,7 +213,7 @@ describe("public package tracking", () => {
   });
 
   it("includes sheet-only packages in exact customer-name searches", async () => {
-    const query = vi.fn(async (_text: string, _values: string[]) => ({ rows: [] }));
+    const query = vi.fn(async (_text: string, _values: unknown[]) => ({ rows: [] }));
 
     const result = await findPublicPackagesByName("ROHANI SIAGIAN", query, async (name) => {
       expect(name).toBe("ROHANI SIAGIAN");

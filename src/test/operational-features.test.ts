@@ -45,6 +45,7 @@ import {
   validateGoogleDataSourceUrl,
 } from "@/server/security";
 import { buildPdfFilename, determinePdfOrientation, sanitizeExportColumns } from "@/lib/pdf-export";
+import { normalizePackageSearchInput, parseGroupPackageIds } from "@/lib/package-search-input";
 import { DEFAULT_PDF_COLUMN_KEYS, type NormalizedPackage } from "@/lib/tracking";
 
 describe("Operational Admin Features & Security", () => {
@@ -612,21 +613,129 @@ describe("Operational Admin Features & Security", () => {
     expect(withCache.results.map((pkg) => pkg.resi)).toContain("CACHE-X-12345");
   });
 
-  it("normalizes scanner input and rejects short or group QR searches", async () => {
-    const valuesSeen: string[][] = [];
+  it("normalizes scanner input and rejects short searches", async () => {
+    const valuesSeen: unknown[][] = [];
     const query: PublicPackageQuery = async (_text, values) => {
       valuesSeen.push(values);
       return { rows: [] };
     };
 
     await expect(searchPackagesForAdmin("1234", {}, query)).rejects.toThrow("minimal 5 karakter");
-    await expect(searchPackagesForAdmin("JAJ-GRUP-123456", {}, query)).rejects.toThrow(
-      "QR grup tidak dikenali",
-    );
 
     const result = await searchPackagesForAdmin("  ab12c\r\n", {}, query);
     expect(result.matchType).toBe("suffix");
     expect(valuesSeen).toEqual([["AB12C"], ["AB12C"]]);
+  });
+
+  it("searches all valid unique tracking IDs from group QR codes and sorts the results", async () => {
+    const rows: PublicPackageRow[] = [
+      ["42", "Zara", "GROUP-42"],
+      ["7", "Andi", "GROUP-7"],
+      ["15", "2 Budi", "GROUP-15"],
+    ].map(([record_id, customer_name, resi]) => ({
+      record_id,
+      resi,
+      customer_name,
+      package_number: null,
+      package_date: "2026-12-02",
+      last_updated: "2026-12-03",
+      service_type: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      last_location: "Surabaya",
+      real_weight: "1",
+      volume_weight: null,
+      billable_weight: "1",
+      total_shipping: null,
+      all_picked_up: false,
+      arrived_at_destination: false,
+    }));
+    const query: PublicPackageQuery = async (text, values) => {
+      expect(text).toContain("id = ANY($1::int[])");
+      expect(values).toEqual([[42, 7, 15]]);
+      return { rows };
+    };
+
+    const result = await searchPackagesForAdmin(
+      " jaj-grup-42-7-42-invalid-0-15\r\n ",
+      { includeAllHistory: true },
+      query,
+    );
+    expect(result.matchType).toBe("group");
+    expect(result.results.map((pkg) => pkg.customerName)).toEqual(["2 Budi", "Andi", "Zara"]);
+    expect(result.groupInfo).toEqual({
+      requestedCount: 3,
+      foundCount: 3,
+      missingIds: [],
+      truncated: false,
+    });
+  });
+
+  it("reports missing group IDs and truncates groups above 200 unique IDs", async () => {
+    const foundRows: PublicPackageRow[] = ["2", "10"].map((record_id) => ({
+      record_id,
+      resi: `GROUP-${record_id}`,
+      customer_name: `Customer ${record_id}`,
+      package_number: null,
+      package_date: "2026-12-02",
+      last_updated: "2026-12-03",
+      service_type: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      last_location: "Surabaya",
+      real_weight: null,
+      volume_weight: null,
+      billable_weight: null,
+      total_shipping: null,
+      all_picked_up: false,
+      arrived_at_destination: false,
+    }));
+    const partialQuery: PublicPackageQuery = async (_text, values) => {
+      expect(values).toEqual([[2, 3, 10]]);
+      return { rows: foundRows };
+    };
+    const partial = await searchPackagesForAdmin(
+      "JAJ-GRUP-2-3-10",
+      { includeAllHistory: true },
+      partialQuery,
+    );
+    expect(partial.groupInfo).toEqual({
+      requestedCount: 3,
+      foundCount: 2,
+      missingIds: [3],
+      truncated: false,
+    });
+
+    const groupCode = `JAJ-GRUP-${Array.from({ length: 201 }, (_, index) => index + 1).join("-")}`;
+    const truncated = await searchPackagesForAdmin(
+      groupCode,
+      { includeAllHistory: true },
+      async (_text, values) => {
+        expect(values[0] as number[]).toHaveLength(200);
+        return { rows: [] };
+      },
+    );
+    expect(truncated.groupInfo).toMatchObject({
+      requestedCount: 200,
+      foundCount: 0,
+      truncated: true,
+    });
+    expect(truncated.message).toBe("Paket dalam grup ini tidak ditemukan di database tracking.");
+  });
+
+  it("validates group QR length and requires at least one valid positive integer ID", async () => {
+    expect(() => normalizePackageSearchInput("JAJ-GRUP-ABC-0-02.5")).toThrow(
+      "Kode grup tidak berisi ID paket yang valid.",
+    );
+    const thousandCharacters = `JAJ-GRUP-1${"-X".repeat(495)}`;
+    expect(thousandCharacters).toHaveLength(1000);
+    expect(normalizePackageSearchInput(thousandCharacters)).toBe(thousandCharacters);
+    expect(() => normalizePackageSearchInput(`RESI-${"A".repeat(60)}`)).toThrow("5–64 karakter");
+    expect(parseGroupPackageIds("JAJ-GRUP-3-3-ABC-0")).toEqual({
+      ids: [3],
+      truncated: false,
+    });
+    await expect(searchPackagesForAdmin("JAJ-GRUP-ABC-0-02.5")).rejects.toThrow(
+      "Kode grup tidak berisi ID paket yang valid.",
+    );
   });
 
   it("keeps public resi lookup exact and protects admin search without a session", async () => {
@@ -636,6 +745,17 @@ describe("Operational Admin Features & Security", () => {
       return { rows: [] };
     };
     await expect(unifiedPublicSearchByResi("12345", query)).resolves.toBeNull();
+    await expect(
+      unifiedPublicSearchByResi(
+        "JAJ-GRUP-1-2",
+        async (text, values) => {
+          expect(values).toEqual(["JAJ-GRUP-1-2"]);
+          expect(text).not.toContain("id = ANY");
+          return { rows: [] };
+        },
+        async () => false,
+      ),
+    ).resolves.toBeNull();
 
     const response = await handleFetchApi(
       new Request("http://localhost/api/admin/packages/search?resi=12345"),

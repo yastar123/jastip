@@ -7,7 +7,11 @@ import {
   type WeightUnit,
 } from "../lib/tracking";
 import { comparePackagesByCustomerName } from "../lib/package-sort";
-import { normalizePackageSearchInput, PackageSearchInputError } from "../lib/package-search-input";
+import {
+  normalizePackageSearchInput,
+  PackageSearchInputError,
+  parseGroupPackageIds,
+} from "../lib/package-search-input";
 import { type AppCMSData } from "../lib/cms-types";
 import {
   getCMSData,
@@ -75,7 +79,14 @@ export class AdminPackageSearchInputError extends Error {
 
 export interface AdminPackageSearchResult {
   results: NormalizedPackage[];
-  matchType: "exact" | "suffix";
+  matchType: "exact" | "suffix" | "group";
+  message?: string;
+  groupInfo?: {
+    requestedCount: number;
+    foundCount: number;
+    missingIds: number[];
+    truncated: boolean;
+  };
   isAmbiguous: boolean;
   distinctCustomers: string[];
   windowMonths: number;
@@ -1210,6 +1221,47 @@ export async function searchPackagesForAdmin(
   const trimmed = normalizeAdminPackageSearchInput(resiQuery);
   const settings = await getOperationalSettings();
   const includeAllHistory = Boolean(options.includeAllHistory);
+
+  if (trimmed.startsWith("JAJ-GRUP-")) {
+    const { ids, truncated } = parseGroupPackageIds(trimmed);
+    const rows = await queryPublicPackages("adminGroupIds", ids, queryOverride, {
+      includeInternalShipping: true,
+    });
+    const cms = await getCMSData();
+    const now = new Date().toISOString();
+    const databaseMatches = rows.map((row) => normalizePostgresPackageRow(row, cms.services, now));
+    const foundIds = new Set(
+      rows.map((row) => Number(row.record_id)).filter((id) => Number.isInteger(id)),
+    );
+    const windowFilteredMatches = includeAllHistory
+      ? databaseMatches
+      : databaseMatches.filter((pkg) =>
+          isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths),
+        );
+    const sortedMatches = windowFilteredMatches.sort(comparePackagesByCustomerName);
+    const distinctCustomers = Array.from(
+      new Set(sortedMatches.map((pkg) => pkg.customerName).filter(Boolean)),
+    );
+    return {
+      results: sortedMatches,
+      matchType: "group",
+      ...(databaseMatches.length === 0
+        ? { message: "Paket dalam grup ini tidak ditemukan di database tracking." }
+        : {}),
+      groupInfo: {
+        requestedCount: ids.length,
+        foundCount: databaseMatches.length,
+        missingIds: ids.filter((id) => !foundIds.has(id)),
+        truncated,
+      },
+      isAmbiguous: distinctCustomers.length > 1,
+      distinctCustomers,
+      windowMonths: settings.searchWindowMonths,
+      includeAllHistory,
+      excludedByWindowCount: databaseMatches.length - windowFilteredMatches.length,
+      lastSyncedAt: null,
+    };
+  }
 
   const exactDatabaseMatches = await queryAdminIdentifierMatches(
     "adminIdentifierExact",
