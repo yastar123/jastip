@@ -331,7 +331,7 @@ describe("UI & Menu Smoke Tests (Public Pages + All Admin Dashboard Tabs)", () =
     const view = renderWithProviders(<PackageSearchPanel />);
     try {
       await view.render();
-      const input = view.container.querySelector("input") as HTMLInputElement;
+      const input = view.container.querySelector('input[type="text"]') as HTMLInputElement;
       expect(input.placeholder).toBe("Scan barcode atau ketik resi / 5 karakter terakhir resi");
       expect(document.activeElement).toBe(input);
 

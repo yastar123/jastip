@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Search,
@@ -14,9 +14,14 @@ import {
   Info,
   Clock,
   FileText,
+  Camera,
+  Image,
 } from "lucide-react";
 import { getAuthToken } from "@/lib/auth-context";
+import { readBarcodeFromImage } from "@/lib/barcode-reader";
+import { normalizePackageSearchInput } from "@/lib/package-search-input";
 import { type AdminPackageStatus, type NormalizedPackage } from "@/lib/tracking";
+import { BarcodeScanDialog } from "./barcode-scan-dialog";
 
 type AdminSearchApiResponse = {
   success: boolean;
@@ -75,9 +80,14 @@ function getStatusClasses(status: AdminPackageStatus): string {
 
 export function PackageSearchPanel() {
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastScannedCodeRef = useRef<{ code: string; at: number } | null>(null);
   const [inputValue, setInputValue] = useState("");
   const [debouncedResi, setDebouncedResi] = useState("");
   const [includeAllHistory, setIncludeAllHistory] = useState(true);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [isReadingImage, setIsReadingImage] = useState(false);
+  const [scanError, setScanError] = useState("");
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -118,16 +128,106 @@ export function PackageSearchPanel() {
     }
   }, [data, error, isFetching]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = inputValue.trim();
-    if (!trimmed) return;
-    if (trimmed === debouncedResi) {
-      refetch();
-    } else {
-      setDebouncedResi(trimmed);
+  const submitSearch = useCallback(
+    (value: string) => {
+      try {
+        const normalized = normalizePackageSearchInput(value);
+        setScanError("");
+        setInputValue(normalized);
+        if (normalized === debouncedResi) {
+          void refetch();
+        } else {
+          setDebouncedResi(normalized);
+        }
+      } catch (error: unknown) {
+        setScanError(
+          error instanceof Error ? error.message : "Kode tidak valid. Silakan ketik resi manual.",
+        );
+      }
+    },
+    [debouncedResi, refetch],
+  );
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    submitSearch(inputValue);
+  };
+
+  const playScanFeedback = useCallback(() => {
+    try {
+      if (window.AudioContext) {
+        const context = new window.AudioContext();
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.frequency.value = 880;
+        gain.gain.value = 0.08;
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start();
+        oscillator.stop(context.currentTime + 0.12);
+        if (context.state === "suspended") void context.resume();
+        oscillator.onended = () => void context.close();
+      }
+    } catch {
+      // Audio feedback is optional when browser policies prevent WebAudio.
+    }
+    try {
+      navigator.vibrate?.(60);
+    } catch {
+      // Vibration is optional and may be denied by the browser.
+    }
+  }, []);
+
+  const handleScannedCode = useCallback(
+    (code: string) => {
+      const normalizedCode = code
+        .split("")
+        .filter((character) => {
+          const value = character.charCodeAt(0);
+          return value >= 32 && value !== 127;
+        })
+        .join("")
+        .trim()
+        .toUpperCase();
+      const now = Date.now();
+      const lastScan = lastScannedCodeRef.current;
+      if (lastScan?.code === normalizedCode && now - lastScan.at < 1500) return;
+      lastScannedCodeRef.current = { code: normalizedCode, at: now };
+      playScanFeedback();
+      setCameraOpen(false);
+      submitSearch(code);
+    },
+    [playScanFeedback, submitSearch],
+  );
+
+  const handleImageSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+    setScanError("");
+    setIsReadingImage(true);
+    try {
+      const barcode = await readBarcodeFromImage(file);
+      if (!barcode) {
+        setScanError("Barcode tidak terbaca. Coba foto lebih dekat dan terang, atau ketik manual.");
+        return;
+      }
+      handleScannedCode(barcode);
+    } catch {
+      setScanError("Barcode tidak terbaca. Coba foto lebih dekat dan terang, atau ketik manual.");
+    } finally {
+      setIsReadingImage(false);
     }
   };
+
+  const handleCloseCamera = useCallback(() => setCameraOpen(false), []);
+
+  const handleOpenCamera = () => {
+    setScanError("");
+    setCameraOpen(true);
+  };
+
+  const triggerImagePicker = () => fileInputRef.current?.click();
 
   return (
     <div className="space-y-6">
@@ -150,6 +250,59 @@ export function PackageSearchPanel() {
         )}
       </div>
 
+      <div className="grid gap-3 sm:grid-cols-2">
+        <section className="flex items-center justify-between gap-4 rounded-2xl border border-border bg-card p-4">
+          <div className="flex items-start gap-3">
+            <Camera className="mt-0.5 size-5 shrink-0 text-primary" />
+            <div>
+              <h2 className="text-sm font-extrabold">Scan Kamera</h2>
+              <p className="mt-1 text-xs text-muted-foreground">Arahkan ke barcode</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleOpenCamera}
+            className="rounded-lg bg-primary px-4 py-2 text-sm font-bold text-primary-foreground hover:bg-primary-deep"
+          >
+            Buka
+          </button>
+        </section>
+        <section className="flex items-center justify-between gap-4 rounded-2xl border border-border bg-card p-4">
+          <div className="flex items-start gap-3">
+            <Image className="mt-0.5 size-5 shrink-0 text-primary" />
+            <div>
+              <h2 className="text-sm font-extrabold">Upload Gambar</h2>
+              <p className="mt-1 text-xs text-muted-foreground">Foto barcode dari galeri</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={triggerImagePicker}
+            disabled={isReadingImage}
+            className="rounded-lg border border-border bg-background px-4 py-2 text-sm font-bold hover:bg-muted disabled:opacity-50"
+          >
+            {isReadingImage ? "Membaca..." : "Pilih"}
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            aria-label="Pilih gambar barcode"
+            className="hidden"
+            onChange={(event) => void handleImageSelected(event)}
+          />
+        </section>
+      </div>
+
+      {scanError && (
+        <p
+          role="alert"
+          className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          {scanError}
+        </p>
+      )}
+
       {/* SEARCH FORM */}
       <form
         onSubmit={handleSubmit}
@@ -164,6 +317,7 @@ export function PackageSearchPanel() {
               value={inputValue}
               onChange={(e) => {
                 setInputValue(e.target.value);
+                setScanError("");
               }}
               placeholder="Scan barcode atau ketik resi / 5 karakter terakhir resi"
               autoComplete="off"
@@ -373,6 +527,9 @@ export function PackageSearchPanel() {
             ))}
           </div>
         </div>
+      )}
+      {cameraOpen && (
+        <BarcodeScanDialog onClose={handleCloseCamera} onDetected={handleScannedCode} />
       )}
     </div>
   );

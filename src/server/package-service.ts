@@ -7,6 +7,7 @@ import {
   type WeightUnit,
 } from "../lib/tracking";
 import { comparePackagesByCustomerName } from "../lib/package-sort";
+import { normalizePackageSearchInput, PackageSearchInputError } from "../lib/package-search-input";
 import { type AppCMSData } from "../lib/cms-types";
 import {
   getCMSData,
@@ -1178,28 +1179,14 @@ async function queryPostgresNormalizedPackages(
 }
 
 function normalizeAdminPackageSearchInput(value: string): string {
-  const withoutControlCharacters = value
-    .split("")
-    .filter((character) => {
-      const code = character.charCodeAt(0);
-      return code >= 32 && code !== 127;
-    })
-    .join("");
-  const normalized = withoutControlCharacters.trim().toUpperCase();
-  if (normalized.startsWith("JAJ-GRUP-")) {
-    throw new AdminPackageSearchInputError(
-      "QR grup tidak dikenali di sini. Minta staf memindai barcode paket individual atau mengetik resi.",
-    );
+  try {
+    return normalizePackageSearchInput(value);
+  } catch (error) {
+    if (error instanceof PackageSearchInputError) {
+      throw new AdminPackageSearchInputError(error.message);
+    }
+    throw error;
   }
-  if (normalized.length < 5) {
-    throw new AdminPackageSearchInputError("Masukkan minimal 5 karakter untuk mencari paket.");
-  }
-  if (normalized.length > 64 || !/^[A-Z0-9._/-]+$/.test(normalized)) {
-    throw new AdminPackageSearchInputError(
-      "Pencarian hanya menerima 5–64 karakter berupa huruf, angka, tanda hubung, garis bawah, titik, atau garis miring.",
-    );
-  }
-  return normalized;
 }
 
 async function queryAdminIdentifierMatches(
