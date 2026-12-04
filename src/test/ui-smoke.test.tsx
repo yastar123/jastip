@@ -15,6 +15,7 @@ import { KontakPageView } from "@/routes/kontak";
 import { Route as AdminRoute } from "@/routes/admin";
 import { DataSourcesPanel } from "@/components/admin/data-sources-panel";
 import { PackageExportPanel } from "@/components/admin/package-export-panel";
+import { PackageSearchPanel } from "@/components/admin/package-search-panel";
 import { getUniqueServiceOptions } from "@/components/admin/package-export-panel";
 import {
   formatAppliedFilterSummary,
@@ -136,7 +137,7 @@ function mockApiFetch() {
                 status: "Belum Diambil",
                 arrivedAtDestination: true,
                 pickedUp: false,
-                weight: 3,
+                weight: "3",
                 realWeight: 3,
                 volumeWeight: null,
                 billableWeight: 3,
@@ -148,6 +149,7 @@ function mockApiFetch() {
                 syncedAt: "2026-11-26T00:00:00.000Z",
               },
             ],
+            matchType: "suffix",
             isAmbiguous: false,
             distinctCustomers: ["Siti Aminah"],
             windowMonths: 3,
@@ -322,6 +324,35 @@ describe("UI & Menu Smoke Tests (Public Pages + All Admin Dashboard Tabs)", () =
       );
     } finally {
       await exportView.unmount();
+    }
+  });
+
+  it("supports immediate barcode-style Enter searches and marks suffix results", async () => {
+    const view = renderWithProviders(<PackageSearchPanel />);
+    try {
+      await view.render();
+      const input = view.container.querySelector("input") as HTMLInputElement;
+      expect(input.placeholder).toBe("Scan barcode atau ketik resi / 5 karakter terakhir resi");
+      expect(document.activeElement).toBe(input);
+
+      await act(async () => {
+        const valueSetter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )?.set;
+        valueSetter?.call(input, "12345");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+
+      expect(view.container.textContent).toContain("Cocok berdasarkan 5 karakter terakhir");
+      expect(view.container.textContent).toContain("AJ-TEST-100");
+      expect(document.activeElement).toBe(input);
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(input.value.length);
+    } finally {
+      await view.unmount();
     }
   });
 

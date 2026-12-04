@@ -9,6 +9,7 @@ import {
 import {
   findCachedPackagesByName,
   findCachedPackagesByResi,
+  createDataSource,
   getOperationalSettings,
   listAuditLogs,
   registerOpsPoolResolver,
@@ -503,6 +504,177 @@ describe("Operational Admin Features & Security", () => {
     expect(queryValues).toEqual(["ARCH-123"]);
   });
 
+  it("searches admin identifiers in exact columns before trying a suffix", async () => {
+    const barcodeRow: PublicPackageRow = {
+      record_id: "barcode-row",
+      resi: "RESI-FULL-12345",
+      customer_name: "Barcode Customer",
+      package_number: "PKT-123",
+      package_date: "2026-12-02",
+      last_updated: "2026-12-03",
+      service_type: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      last_location: "Surabaya",
+      real_weight: "1",
+      volume_weight: null,
+      billable_weight: "1",
+      total_shipping: null,
+      all_picked_up: false,
+      arrived_at_destination: false,
+    };
+    const query: PublicPackageQuery = async (text, values) => {
+      expect(values).toEqual(["JAJ-20261202-001"]);
+      expect(text).toContain("to_jsonb(packages)->>'resi_number'");
+      expect(text).toContain("to_jsonb(packages)->>'barcode'");
+      expect(text).toContain("to_jsonb(packages)->>'package_number'");
+      return { rows: [barcodeRow] };
+    };
+
+    const result = await searchPackagesForAdmin("JAJ-20261202-001", {}, query);
+    expect(result.matchType).toBe("exact");
+    expect(result.results).toHaveLength(1);
+    expect(result.results[0]?.resi).toBe("RESI-FULL-12345");
+  });
+
+  it("returns suffix candidates only when no exact admin identifier matches", async () => {
+    const rows: PublicPackageRow[] = ["Resi Satu", "Resi Dua"].map((customer_name, index) => ({
+      record_id: `suffix-${index}`,
+      resi: `${index === 0 ? "RESI-A-" : "RESI-B-"}12345`,
+      customer_name,
+      package_number: null,
+      package_date: "2026-12-02",
+      last_updated: "2026-12-03",
+      service_type: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      last_location: "Surabaya",
+      real_weight: "1",
+      volume_weight: null,
+      billable_weight: "1",
+      total_shipping: null,
+      all_picked_up: false,
+      arrived_at_destination: false,
+    }));
+    const query: PublicPackageQuery = async (text, values) => {
+      expect(values).toEqual(["12345"]);
+      return { rows: text.includes("RIGHT(UPPER(BTRIM") ? rows : [] };
+    };
+
+    const result = await searchPackagesForAdmin("12345", {}, query);
+    expect(result.matchType).toBe("suffix");
+    expect(result.results.map((pkg) => pkg.resi)).toEqual(["RESI-A-12345", "RESI-B-12345"]);
+    expect(result.distinctCustomers).toEqual(["Resi Satu", "Resi Dua"]);
+
+    const oneCandidateQuery: PublicPackageQuery = async (text) => ({
+      rows: text.includes("RIGHT(UPPER(BTRIM") ? rows.slice(0, 1) : [],
+    });
+    const oneCandidate = await searchPackagesForAdmin("12345", {}, oneCandidateQuery);
+    expect(oneCandidate.matchType).toBe("suffix");
+    expect(oneCandidate.results).toHaveLength(1);
+
+    resetOpsStoreForTest();
+    const cacheSource = await createDataSource({
+      name: "Suffix cache source",
+      serviceType: "Jastip Pelni",
+      warehouseLocation: "Surabaya",
+      sourceType: "google_sheets_csv",
+      sourceUrl: "https://example.test/sheet.csv",
+      isActive: true,
+    });
+    await replacePackagesForSource(cacheSource.id, [
+      {
+        id: "cache-suffix",
+        resi: "CACHE-X-12345",
+        customerName: "Pelanggan Cache",
+        packageNumber: null,
+        serviceType: "Jastip Pelni",
+        route: null,
+        warehouseLocation: "Surabaya",
+        warehouseArrivedAt: "2026-12-02",
+        lastUpdated: "2026-12-02",
+        status: "Sudah Diterima di Gudang",
+        arrivedAtDestination: false,
+        pickedUp: false,
+        weight: null,
+        realWeight: null,
+        volumeWeight: null,
+        billableWeight: null,
+        price: null,
+        notes: null,
+        sourceId: cacheSource.id,
+        sourceName: cacheSource.name,
+        sourceType: "google_sheets_csv",
+        syncedAt: "2026-12-03T00:00:00.000Z",
+      },
+    ]);
+    const withCache = await searchPackagesForAdmin("12345", {}, async (text) => ({
+      rows: text.includes("RIGHT(UPPER(BTRIM") ? [] : [],
+    }));
+    expect(withCache.results.map((pkg) => pkg.resi)).toContain("CACHE-X-12345");
+  });
+
+  it("normalizes scanner input and rejects short or group QR searches", async () => {
+    const valuesSeen: string[][] = [];
+    const query: PublicPackageQuery = async (_text, values) => {
+      valuesSeen.push(values);
+      return { rows: [] };
+    };
+
+    await expect(searchPackagesForAdmin("1234", {}, query)).rejects.toThrow("minimal 5 karakter");
+    await expect(searchPackagesForAdmin("JAJ-GRUP-123456", {}, query)).rejects.toThrow(
+      "QR grup tidak dikenali",
+    );
+
+    const result = await searchPackagesForAdmin("  ab12c\r\n", {}, query);
+    expect(result.matchType).toBe("suffix");
+    expect(valuesSeen).toEqual([["AB12C"], ["AB12C"]]);
+  });
+
+  it("keeps public resi lookup exact and protects admin search without a session", async () => {
+    const query: PublicPackageQuery = async (text, values) => {
+      expect(values).toEqual(["12345"]);
+      expect(text).not.toContain("RIGHT(");
+      return { rows: [] };
+    };
+    await expect(unifiedPublicSearchByResi("12345", query)).resolves.toBeNull();
+
+    const response = await handleFetchApi(
+      new Request("http://localhost/api/admin/packages/search?resi=12345"),
+    );
+    expect(response?.status).toBe(401);
+  });
+
+  it("sorts admin packages by customer name before pagination", async () => {
+    const rows: PublicPackageRow[] = [
+      ["10 Pelanggan", "SORT-10"],
+      ["andi", "SORT-ANDI-OLD"],
+      ["Andi", "SORT-ANDI-NEW"],
+      ["2 Pelanggan", "SORT-2"],
+    ].map(([customer_name, resi], index) => ({
+      record_id: `sort-${index}`,
+      resi,
+      customer_name,
+      package_number: null,
+      package_date: `2026-12-0${index + 1}`,
+      last_updated: `2026-12-0${index + 1}`,
+      service_type: "Jastip Pelni",
+      route: "Surabaya → Manokwari",
+      last_location: "Surabaya",
+      real_weight: null,
+      volume_weight: null,
+      billable_weight: null,
+      total_shipping: null,
+      all_picked_up: false,
+      arrived_at_destination: false,
+    }));
+    const query: PublicPackageQuery = async () => ({ rows });
+    const result = await filterPackagesForAdmin(
+      { includeAllHistory: true, page: 1, pageSize: 2 },
+      query,
+    );
+    expect(result.packages.map((pkg) => pkg.resi)).toEqual(["SORT-2", "SORT-10"]);
+    expect(result.total).toBe(4);
+  });
+
   it("keeps unpicked packages outside the window while filtering picked-up history", async () => {
     await saveOperationalSettings(
       { searchWindowMonths: 2, applySearchWindowToPublic: true },
@@ -737,7 +909,7 @@ describe("Operational Admin Features & Security", () => {
       },
       emptyDatabase,
     );
-    expect(filtered.packages.map((pkg) => pkg.resi)).toEqual(["SHEET-001", "DB-001"]);
+    expect(filtered.packages.map((pkg) => pkg.resi)).toEqual(["DB-001", "SHEET-001"]);
     expect(filtered.availableServices).toContain("Jastip Pelni");
     expect(filtered.availableWarehouses).toContain("Surabaya");
 

@@ -139,7 +139,7 @@ export function resolveServiceRoute(
 }
 
 export async function queryPublicPackages(
-  filter: "name" | "resi" | "all",
+  filter: "name" | "resi" | "all" | "adminIdentifierExact" | "adminIdentifierSuffix",
   value: string,
   queryOverride?: PublicPackageQuery,
   options: { includeInternalShipping?: boolean } = {},
@@ -163,7 +163,14 @@ export async function queryPublicPackages(
            NULLIF(to_jsonb(packages)->>'nama_pelanggan', ''),
            NULLIF(to_jsonb(packages)->>'nama', '')
          ))) = LOWER(BTRIM($1))`
-        : `UPPER(BTRIM(COALESCE(
+        : filter === "adminIdentifierExact"
+          ? `UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'resi_number', ''))) = UPPER(BTRIM($1))
+             OR UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'barcode', ''))) = UPPER(BTRIM($1))
+             OR UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'package_number', ''))) = UPPER(BTRIM($1))`
+          : filter === "adminIdentifierSuffix"
+            ? `RIGHT(UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'resi_number', ''))), CHAR_LENGTH($1)) = UPPER(BTRIM($1))
+               OR RIGHT(UPPER(BTRIM(COALESCE(to_jsonb(packages)->>'barcode', ''))), CHAR_LENGTH($1)) = UPPER(BTRIM($1))`
+            : `UPPER(BTRIM(COALESCE(
            NULLIF(to_jsonb(packages)->>'resi_number', ''),
            NULLIF(to_jsonb(packages)->>'barcode_number', ''),
            NULLIF(to_jsonb(packages)->>'barcode', ''),

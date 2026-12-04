@@ -208,6 +208,8 @@ describe("public package tracking", () => {
 
     await expect(findPublicPackagesByName("Nama Tidak Ada", noRows)).resolves.toEqual([]);
     await expect(findPublicPackageByResi("UNKNOWN", noRows, async () => false)).resolves.toBeNull();
+    await expect(findPublicPackageByResi("12345", noRows, async () => false)).resolves.toBeNull();
+    expect(noRows.mock.calls.at(-1)?.[0]).not.toContain("RIGHT(");
   });
 
   it("includes sheet-only packages in exact customer-name searches", async () => {

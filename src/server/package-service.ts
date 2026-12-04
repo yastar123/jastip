@@ -6,6 +6,7 @@ import {
   type PublicTrackingResult,
   type WeightUnit,
 } from "../lib/tracking";
+import { comparePackagesByCustomerName } from "../lib/package-sort";
 import { type AppCMSData } from "../lib/cms-types";
 import {
   getCMSData,
@@ -24,6 +25,7 @@ import {
   getOperationalSettings,
   findCachedPackagesByName,
   findCachedPackagesByResi,
+  findCachedPackagesByResiSuffix,
   findCachedPackagesForAdmin,
   listCachedPackages,
   listStoredDataSources,
@@ -63,8 +65,16 @@ export interface DataSourceTestResult {
   sampleRows: Array<{ resi: string; customerName: string; date: string | null; status: string }>;
 }
 
+export class AdminPackageSearchInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AdminPackageSearchInputError";
+  }
+}
+
 export interface AdminPackageSearchResult {
   results: NormalizedPackage[];
+  matchType: "exact" | "suffix";
   isAmbiguous: boolean;
   distinctCustomers: string[];
   windowMonths: number;
@@ -1167,44 +1177,92 @@ async function queryPostgresNormalizedPackages(
   return rows.map((row) => normalizePostgresPackageRow(row, cms.services, now));
 }
 
+function normalizeAdminPackageSearchInput(value: string): string {
+  const withoutControlCharacters = value
+    .split("")
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join("");
+  const normalized = withoutControlCharacters.trim().toUpperCase();
+  if (normalized.startsWith("JAJ-GRUP-")) {
+    throw new AdminPackageSearchInputError(
+      "QR grup tidak dikenali di sini. Minta staf memindai barcode paket individual atau mengetik resi.",
+    );
+  }
+  if (normalized.length < 5) {
+    throw new AdminPackageSearchInputError("Masukkan minimal 5 karakter untuk mencari paket.");
+  }
+  if (normalized.length > 64 || !/^[A-Z0-9._/-]+$/.test(normalized)) {
+    throw new AdminPackageSearchInputError(
+      "Pencarian hanya menerima 5–64 karakter berupa huruf, angka, tanda hubung, garis bawah, titik, atau garis miring.",
+    );
+  }
+  return normalized;
+}
+
+async function queryAdminIdentifierMatches(
+  filter: "adminIdentifierExact" | "adminIdentifierSuffix",
+  value: string,
+  queryOverride?: PublicPackageQuery,
+): Promise<NormalizedPackage[]> {
+  const rows = await queryPublicPackages(filter, value, queryOverride, {
+    includeInternalShipping: true,
+  });
+  const cms = await getCMSData();
+  const now = new Date().toISOString();
+  return rows.map((row) => normalizePostgresPackageRow(row, cms.services, now));
+}
+
 export async function searchPackagesForAdmin(
   resiQuery: string,
   options: { includeAllHistory?: boolean } = {},
   queryOverride?: PublicPackageQuery,
 ): Promise<AdminPackageSearchResult> {
-  const trimmed = resiQuery.trim().toUpperCase();
+  const trimmed = normalizeAdminPackageSearchInput(resiQuery);
   const settings = await getOperationalSettings();
   const includeAllHistory = Boolean(options.includeAllHistory);
 
-  if (!trimmed) {
-    return {
-      results: [],
-      isAmbiguous: false,
-      distinctCustomers: [],
-      windowMonths: settings.searchWindowMonths,
-      includeAllHistory,
-      excludedByWindowCount: 0,
-      lastSyncedAt: settings.lastGlobalSyncAt,
-    };
-  }
-
-  const databaseMatches = await queryPostgresNormalizedPackages("resi", trimmed, queryOverride);
-  const cachedMatches = await findCachedPackagesByResi(trimmed);
+  const exactDatabaseMatches = await queryAdminIdentifierMatches(
+    "adminIdentifierExact",
+    trimmed,
+    queryOverride,
+  );
+  const exactCachedMatches = await findCachedPackagesByResi(trimmed);
+  const exactDatabaseResis = new Set(
+    exactDatabaseMatches.map((pkg) => pkg.resi.trim().toUpperCase()),
+  );
+  const exactMatches = [
+    ...exactDatabaseMatches,
+    ...exactCachedMatches.filter((pkg) => !exactDatabaseResis.has(pkg.resi.trim().toUpperCase())),
+  ];
+  const matchType = exactMatches.length > 0 ? "exact" : "suffix";
+  const databaseMatches =
+    matchType === "exact"
+      ? exactMatches
+      : await queryAdminIdentifierMatches("adminIdentifierSuffix", trimmed, queryOverride);
+  const cachedMatches = matchType === "exact" ? [] : await findCachedPackagesByResiSuffix(trimmed);
   const databaseResis = new Set(databaseMatches.map((pkg) => pkg.resi.trim().toUpperCase()));
   const allMatches = [
     ...databaseMatches,
-    ...cachedMatches.filter((pkg) => !databaseResis.has(pkg.resi.trim().toUpperCase())),
+    ...cachedMatches
+      .filter((pkg) => !databaseResis.has(pkg.resi.trim().toUpperCase()))
+      .slice(0, Math.max(0, 50 - databaseMatches.length)),
   ];
-  const filteredMatches = includeAllHistory
+  const windowFilteredMatches = includeAllHistory
     ? allMatches
     : allMatches.filter((pkg) => isWithinWindowUnlessPickedUp(pkg, settings.searchWindowMonths));
-  const excludedByWindowCount = Math.max(0, allMatches.length - filteredMatches.length);
+  const excludedByWindowCount = Math.max(0, allMatches.length - windowFilteredMatches.length);
+  const filteredMatches =
+    matchType === "suffix" ? windowFilteredMatches.slice(0, 50) : windowFilteredMatches;
   const distinctCustomers = Array.from(
     new Set(filteredMatches.map((p) => p.customerName).filter(Boolean)),
   );
 
   return {
     results: filteredMatches,
+    matchType,
     isAmbiguous: filteredMatches.length > 1 || distinctCustomers.length > 1,
     distinctCustomers,
     windowMonths: settings.searchWindowMonths,
@@ -1287,11 +1345,7 @@ export async function filterPackagesForAdmin(
     return true;
   });
 
-  filtered.sort((a, b) => {
-    const dateA = a.warehouseArrivedAt ?? a.lastUpdated ?? "";
-    const dateB = b.warehouseArrivedAt ?? b.lastUpdated ?? "";
-    return dateB.localeCompare(dateA);
-  });
+  filtered.sort(comparePackagesByCustomerName);
   const hasPagination = query.page !== undefined || query.pageSize !== undefined;
   const requestedPage = query.page ?? 1;
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;

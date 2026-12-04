@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Search,
@@ -22,6 +22,7 @@ type AdminSearchApiResponse = {
   success: boolean;
   data?: {
     results: NormalizedPackage[];
+    matchType: "exact" | "suffix";
     isAmbiguous: boolean;
     distinctCustomers: string[];
     windowMonths: number;
@@ -73,9 +74,14 @@ function getStatusClasses(status: AdminPackageStatus): string {
 }
 
 export function PackageSearchPanel() {
+  const inputRef = useRef<HTMLInputElement>(null);
   const [inputValue, setInputValue] = useState("");
   const [debouncedResi, setDebouncedResi] = useState("");
   const [includeAllHistory, setIncludeAllHistory] = useState(true);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
 
   // Debounced search as admin types
   useEffect(() => {
@@ -104,6 +110,13 @@ export function PackageSearchPanel() {
       return json.data;
     },
   });
+
+  useEffect(() => {
+    if (!isFetching && (data || error)) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [data, error, isFetching]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,12 +159,13 @@ export function PackageSearchPanel() {
           <div className="relative flex-1">
             <ScanBarcode className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input
+              ref={inputRef}
               type="text"
               value={inputValue}
               onChange={(e) => {
                 setInputValue(e.target.value);
               }}
-              placeholder="Masukkan nomor resi atau kode barcode (contoh: JNT001234567)..."
+              placeholder="Scan barcode atau ketik resi / 5 karakter terakhir resi"
               autoComplete="off"
               className="w-full rounded-xl border border-input bg-background py-3 pl-11 pr-4 font-mono text-sm outline-none transition-shadow focus:ring-2 focus:ring-ring"
             />
@@ -174,6 +188,7 @@ export function PackageSearchPanel() {
           <div className="flex items-center gap-2">
             <Info className="size-3.5 text-gold-deep shrink-0" />
             <span>
+              Scan barcode atau ketik resi / 5 karakter terakhir resi.{" "}
               {includeAllHistory
                 ? "Pencarian mencakup seluruh riwayat dari database tracking."
                 : `Pencarian dibatasi ${data?.windowMonths ?? 3} bulan terakhir.`}
@@ -242,6 +257,11 @@ export function PackageSearchPanel() {
 
       {debouncedResi && !isFetching && !error && data && data.results.length > 0 && (
         <div className="space-y-4">
+          {data.matchType === "suffix" && (
+            <div className="rounded-xl border border-sky-300 bg-sky-50 px-4 py-3 text-sm font-bold text-sky-950 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200">
+              Cocok berdasarkan 5 karakter terakhir
+            </div>
+          )}
           {data.isAmbiguous && (
             <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600 dark:text-amber-300" />

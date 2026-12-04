@@ -27,6 +27,7 @@ import {
 } from "./ops-store";
 import {
   filterPackagesForAdmin,
+  AdminPackageSearchInputError,
   searchPackagesForAdmin,
   startDataSourceSyncScheduler,
   syncDataSourceById,
@@ -801,6 +802,9 @@ app.get("/api/admin/packages/search", requireAdmin, async (req: ExpRequest, res:
     const result = await searchPackagesForAdmin(resi, { includeAllHistory });
     res.json({ success: true, data: result });
   } catch (error: unknown) {
+    if (error instanceof AdminPackageSearchInputError) {
+      return res.status(400).json({ success: false, error: error.message });
+    }
     console.error("Admin package search failed to read the tracking database:", error);
     res.status(503).json({
       success: false,
@@ -1132,6 +1136,9 @@ export async function handleFetchApi(request: Request): Promise<Response | null>
         const data = await searchPackagesForAdmin(resi, { includeAllHistory });
         return jsonResponse({ success: true, data }, 200);
       } catch (error: unknown) {
+        if (error instanceof AdminPackageSearchInputError) {
+          return jsonResponse({ success: false, error: error.message }, 400);
+        }
         console.error("Admin package search failed to read the tracking database:", error);
         return jsonResponse(
           {

@@ -872,6 +872,20 @@ export async function findCachedPackagesByResi(
   );
 }
 
+export async function findCachedPackagesByResiSuffix(
+  suffix: string,
+  queryOverride?: CachedPackageQuery,
+): Promise<NormalizedPackage[]> {
+  const normalizedSuffix = suffix.trim().toUpperCase();
+  if (!normalizedSuffix) return [];
+  return findCachedPackages(
+    "RIGHT(UPPER(BTRIM(pc.resi)), CHAR_LENGTH($1)) = $1",
+    [normalizedSuffix],
+    (pkg) => pkg.resi.trim().toUpperCase().endsWith(normalizedSuffix),
+    queryOverride,
+  );
+}
+
 export async function findCachedPackagesByName(
   name: string,
   queryOverride?: CachedPackageQuery,
